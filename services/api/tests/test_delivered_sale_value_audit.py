@@ -90,6 +90,30 @@ async def test_unchanged_save_needs_no_reason_or_audit_or_commit():
 
 
 @pytest.mark.asyncio
+async def test_delivered_sale_saves_and_audits_release_date_change_without_amount_change():
+    service, unit, sale, repository, client = scenario()
+    unit.financing_completed = sale.financing_completed = True
+    repository.list_unit_payment_sources.return_value[0].due_date = date(2026, 12, 4)
+    actor = uuid4()
+    request = ConstructionDeliveredSaleUpdateRequest(
+        sale_id=sale.id, expected_updated_at=unit.updated_at, documentations=[],
+        bank_sources=[{"source_type": "financing", "amount": "150000.00", "due_date": "2026-11-27"}],
+    )
+
+    await service._update_delivered_sale(unit, request, actor, None)
+
+    audit = repository.add.call_args.args[0]
+    assert isinstance(audit, ConstructionUnitSaleValueAudit)
+    assert audit.actor_user_id == actor and audit.changed_at == unit.updated_at
+    assert audit.old_data["financing"] == audit.new_data["financing"] == "150000.00"
+    assert audit.old_data["financing_release_date"] == "2026-12-04"
+    assert audit.new_data["financing_release_date"] == "2026-11-27"
+    assert next(row for row in sale.payment_sources if row["source_type"] == "financing")["due_date"] == "2026-11-27"
+    repository.commit.assert_awaited_once()
+    client.deliver_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_audit_failure_prevents_value_changes_and_commit():
     service, unit, sale, repository, _ = scenario()
     repository.add.side_effect = RuntimeError("Auditoria indisponível")

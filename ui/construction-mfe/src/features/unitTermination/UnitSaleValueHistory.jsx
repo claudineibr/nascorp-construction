@@ -16,6 +16,13 @@ const fields = {
   composition_difference: "Diferença de composição para conferência",
 }
 
+const dateFields = {
+  financing_date: "Data de conclusão",
+  financing_release_date: "Previsão de liberação do financiamento",
+  fgts_release_date: "Previsão de liberação do FGTS",
+  government_subsidy_release_date: "Previsão de liberação do subsídio",
+}
+
 const changesFor = (item) => {
   const changes = Object.entries(fields).filter(([key]) => item.old_data[key] !== item.new_data[key])
     .map(([key, label]) => ({ key, label, before: money(item.old_data[key]), after: money(item.new_data[key]) }))
@@ -23,9 +30,12 @@ const changesFor = (item) => {
     changes.push({ key: "financing_completed", label: "Financiamento concluído",
       before: item.old_data.financing_completed ? "Sim" : "Não", after: item.new_data.financing_completed ? "Sim" : "Não" })
   }
-  if (item.old_data.financing_date !== item.new_data.financing_date) {
-    changes.push({ key: "financing_date", label: "Data de conclusão",
-      before: formatBusinessDate(item.old_data.financing_date), after: formatBusinessDate(item.new_data.financing_date) })
+  for (const [key, label] of Object.entries(dateFields)) {
+    const before = item.old_data[key] ?? null
+    const after = item.new_data[key] ?? null
+    if (before !== after) {
+      changes.push({ key, label, before: formatBusinessDate(before), after: formatBusinessDate(after) })
+    }
   }
   const previous = new Map((item.old_data.documentations ?? []).map((row) => [row.documentation_type_id, row]))
   const current = new Map((item.new_data.documentations ?? []).map((row) => [row.documentation_type_id, row]))

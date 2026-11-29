@@ -103,7 +103,6 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
     listErpCompanyBankAccounts({ bridge, distinguishAccounts: true }).then((accounts) => {
       if (!active) return
       setBankOptions(accounts)
-      if (accounts.length === 1) setData((current) => ({ ...current, bank_account_id: accounts[0].id }))
     }).catch((err) => { if (active) setError(err.message) })
     return () => { active = false }
   }, [bridge])
@@ -143,7 +142,8 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
   const overAllocated = sources.some((row) => cents(lines[row.key]) > row.available)
   const credit = singleSale ? allocated : enteredTotal
   const tooManyAllocations = allocations.length > 300
-  const ready = data.bank_account_id && data.credit_date && data.reference.trim() &&
+  const bankSelected = bankOptions.some((account) => account.id === data.bank_account_id)
+  const ready = bankSelected && data.credit_date && data.reference.trim() &&
     credit > 0 && allocated === credit && !overAllocated && !sources.some(invalidHistory) && !tooManyAllocations
   const needsManual = !singleSale && credit > 0 && credit <= available && (manualLines !== null || !suggested)
 
@@ -216,20 +216,18 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
         <span>Dia em que entrou * <InfoTip floating insideLabel label="Sobre o dia em que entrou">Informe a data em que a empresa recebeu o crédito.</InfoTip></span>
         <input form={formId} required type="date" value={data.credit_date} onChange={(event) => change("credit_date", event.target.value)} />
       </label>
-      {bankOptions.length !== 1 && (
-        <label className={styles.field}>
-          <span>Conta bancária * <InfoTip floating insideLabel label="Sobre a conta bancária">Selecione a conta da empresa que recebeu o crédito.</InfoTip></span>
-          <select form={formId} required value={data.bank_account_id} onChange={(event) => change("bank_account_id", event.target.value)}>
-            <option value="">Selecione</option>{bankOptions.map((row) => <option value={row.id} key={row.id}>{row.label}</option>)}
-          </select>
-        </label>
-      )}
+      <label className={styles.field}>
+        <span>Conta bancária * <InfoTip floating insideLabel label="Sobre a conta bancária">Selecione a conta da empresa que recebeu o crédito.</InfoTip></span>
+        <select form={formId} required value={bankSelected ? data.bank_account_id : ""} onChange={(event) => change("bank_account_id", event.target.value)}>
+          <option value="">Selecione</option>
+          {bankOptions.map((row) => <option value={row.id} key={row.id}>{row.label}</option>)}
+        </select>
+      </label>
       <label className={styles.field}>
         <span>Referência do recebimento * <InfoTip floating insideLabel label="Sobre a referência do recebimento">Use o identificador do banco ou a referência interna que identifica esse recebimento.</InfoTip></span>
         <input form={formId} required maxLength={100} value={data.reference} onChange={(event) => change("reference", event.target.value)} />
       </label>
     </div>
-    {bankOptions.length === 1 && <p className={styles.formNote}>Conta bancária <strong>{bankOptions[0].label}</strong></p>}
     <p className={styles.formNote}>Ao confirmar, você declara que o crédito entrou na conta e na data informadas. Seu usuário fica na auditoria.</p>
     <details className={styles.breakdown}>
       <summary>{proof ? "Comprovante anexado" : "Anexar comprovante (opcional)"}</summary>

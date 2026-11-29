@@ -1479,7 +1479,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         self._validate_financing_completion(unit, completed, financing_date)
         old_financing = self._financing_snapshot(unit.financing_completed, unit.financing_date)
         new_financing = self._financing_snapshot(completed, financing_date)
-        financing_reason = "Atualização da conclusão do financiamento."
+        financing_reason = "Atualização do financiamento da venda."
         if financing_only:
             self._validate_sale_financing_date(financing_date, sale.payment_sources or [])
             if new_financing != old_financing:
@@ -1514,9 +1514,13 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         commission_offset = self._sum_composing_commissions(await self.repository.list_unit_commissions(
             company_id=unit.company_id, unit_id=unit.id, sale_id=sale.id,
         ))
+        previous_source_values = [
+            {"source_type": row.source_type, "amount": row.amount, "due_date": row.due_date}
+            for row in previous_sources
+        ]
         previous_values = self._sale_value_snapshot(
             sale_price=unit.sale_price, discount=unit.discount_amount,
-            sources=[{"source_type": row.source_type, "amount": row.amount} for row in previous_sources],
+            sources=previous_source_values,
             documentations=[{"documentation_type_id": row.documentation_type_id,
                              "name": row.documentation_type.name, "amount": row.amount}
                             for row in previous_documentations], commission_offset=commission_offset,
@@ -1533,8 +1537,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             discount=changes.get("discount_amount", unit.discount_amount), sources=payment_sources,
             documentations=documentations, commission_offset=commission_offset,
         )
+        previous_audit = previous_values | old_financing | self._bank_release_dates(previous_source_values)
+        current_audit = current_values | new_financing | self._bank_release_dates(payment_sources)
         await self._record_sale_value_change(
-            unit=unit, sale=sale, old_data=previous_values | old_financing, new_data=current_values | new_financing,
+            unit=unit, sale=sale, old_data=previous_audit, new_data=current_audit,
             reason=request.change_reason if previous_values != current_values else financing_reason,
             actor_user_id=actor_user_id, actor_person_id=actor_person_id, changed_at=changed_at,
         )
@@ -1546,7 +1552,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         if request.termination_terms is not None:
             project = await self.repository.get_project(company_id=unit.company_id, project_id=unit.project_id)
             self._update_sale_termination_terms(sale, project, request.termination_terms)
-        if previous_values == current_values and unchanged_fields and previous_terms == sale.termination_terms:
+        if previous_audit == current_audit and unchanged_fields and previous_terms == sale.termination_terms:
             _logger.info(f"[delivered_unit_sale] sem_alteracao: company_id={unit.company_id} unit_id={unit.id} sale_id={sale.id}")
             return unit
 
@@ -1633,13 +1639,22 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_UNIT_SALE_BALANCE_LIMIT",
             )
 
-    @staticmethod
-    def _financing_snapshot(completed, financing_date, sources=None):
+    @classmethod
+    def _bank_release_dates(cls, sources):
+        due_dates = {row["source_type"]: row.get("due_date") for row in sources}
+        return {
+            f"{source}_release_date": cls._json_safe(due_dates.get(source))
+            for source in ConstructionUnitPaymentSource.SETTLEMENT_SOURCES
+        }
+
+    @classmethod
+    def _financing_snapshot(cls, completed, financing_date, sources=None):
         values = {"financing_completed": bool(completed), "financing_date": financing_date.isoformat() if financing_date else None}
         if sources is not None:
             for source in ConstructionUnitPaymentSource.SETTLEMENT_SOURCES:
                 total = sum((Decimal(str(row["amount"])) for row in sources if row["source_type"] == source), Decimal("0"))
                 values[source] = format(total, ".2f")
+            values.update(cls._bank_release_dates(sources))
         return values
 
     @staticmethod
