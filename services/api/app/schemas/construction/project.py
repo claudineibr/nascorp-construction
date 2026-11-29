@@ -469,6 +469,14 @@ class ConstructionDeliveredSaleBankSource(BaseModel):
     installments: Literal[1] = 1
 
 
+class ConstructionUnitFinancingUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sale_id: UUID
+    expected_updated_at: datetime
+    financing_completed: bool
+    financing_date: date | None
+
+
 class ConstructionDeliveredSaleUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sale_id: UUID
@@ -487,6 +495,7 @@ class ConstructionDeliveredSaleUpdateRequest(BaseModel):
 
 
 class ConstructionUnitSaleConfirmRequest(BaseModel):
+    expected_updated_at: datetime | None = None
     buyer_person_id: UUID
     secondary_buyer_person_id: UUID | None = None
     broker_person_id: UUID | None = None

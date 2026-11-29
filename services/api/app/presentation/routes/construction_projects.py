@@ -115,6 +115,7 @@ from app.schemas.construction import (
     ConstructionUnitReserveRequest,
     ConstructionUnitResponse,
     ConstructionDeliveredSaleUpdateRequest,
+    ConstructionUnitFinancingUpdateRequest,
     ConstructionUnitSaleConfirmRequest,
     ConstructionUnitUpdate,
 )
@@ -618,7 +619,7 @@ async def release_unit_reservation(
 @router.post("/units/{unit_id}/confirm-sale", response_model=ConstructionUnitResponse)
 async def confirm_unit_sale(
     unit_id: UUID,
-    request_data: ConstructionUnitSaleConfirmRequest | ConstructionDeliveredSaleUpdateRequest,
+    request_data: ConstructionUnitSaleConfirmRequest | ConstructionDeliveredSaleUpdateRequest | ConstructionUnitFinancingUpdateRequest,
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.UNITS, PermissionAction.UPDATE)),
     service: ConstructionProjectService = Depends(get_project_service),
 ) -> ConstructionUnitResponse:

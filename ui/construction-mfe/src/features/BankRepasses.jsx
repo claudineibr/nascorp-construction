@@ -92,6 +92,7 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
   const [bankOptions, setBankOptions] = useState([])
   const [data, setData] = useState({ bank_account_id: "", credit_date: "", reference: "", amount: "" })
   const [manualLines, setManualLines] = useState(null)
+  const [historyLines, setHistoryLines] = useState({})
   const [proof, setProof] = useState(null)
   const [entryReference, setEntryReference] = useState("")
   const [busy, setBusy] = useState(false)
@@ -110,26 +111,40 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
   const sources = selected.flatMap((sale) => sale.amounts.map((row) => ({
     saleId: sale.sale_id, project: sale.project_name, unit: sale.unit_code,
     source: row.source, key: amountKey(sale.sale_id, row.source),
+    outstanding: Math.round(Number(row.outstanding) * 100),
     available: Math.round(Number(row.outstanding) * 100) + Math.round(Number(row.historical) * 100),
   }))).filter((row) => row.available > 0)
   const singleSale = selected.length === 1
   const enteredTotal = cents(data.amount)
   const available = sources.reduce((sum, row) => sum + row.available, 0)
-  const canSuggest = !singleSale && enteredTotal > 0 &&
+  const canSuggest = singleSale || enteredTotal > 0 &&
     (enteredTotal === available || (sources.length === 1 && enteredTotal <= available))
   const suggested = canSuggest ? Object.fromEntries(sources.map((row) => [
-    row.key, currencyFromNumber((sources.length === 1 ? enteredTotal : row.available) / 100),
+    row.key, currencyFromNumber((singleSale ? row.outstanding : sources.length === 1 ? enteredTotal : row.available) / 100),
   ])) : null
   const lines = manualLines ?? suggested ?? {}
+  function historyAmount(row) {
+    const minimum = Math.max(0, cents(lines[row.key]) - row.outstanding)
+    return historyLines[row.key] ?? currencyFromNumber(minimum / 100)
+  }
+
+  function invalidHistory(row) {
+    const received = cents(lines[row.key])
+    if (!singleSale || !received) return false
+    const historical = cents(historyAmount(row))
+    return historical > Math.min(received, row.available - row.outstanding) || received - historical > row.outstanding
+  }
+
   const allocations = sources.filter((row) => cents(lines[row.key]) > 0).map((row) => ({
     sale_id: row.saleId, source: row.source, amount: currencyDecimal(lines[row.key]),
+    ...(singleSale ? { historical_amount: currencyDecimal(historyAmount(row)) } : {}),
   }))
   const allocated = sources.reduce((sum, row) => sum + cents(lines[row.key]), 0)
   const overAllocated = sources.some((row) => cents(lines[row.key]) > row.available)
   const credit = singleSale ? allocated : enteredTotal
   const tooManyAllocations = allocations.length > 300
   const ready = data.bank_account_id && data.credit_date && data.reference.trim() &&
-    credit > 0 && allocated === credit && !overAllocated && !tooManyAllocations
+    credit > 0 && allocated === credit && !overAllocated && !sources.some(invalidHistory) && !tooManyAllocations
   const needsManual = !singleSale && credit > 0 && credit <= available && (manualLines !== null || !suggested)
 
   async function submit(event) {
@@ -140,7 +155,7 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
     try {
       const formData = new FormData()
       formData.append("payload", JSON.stringify({
-        ...data, amount: (credit / 100).toFixed(2), allocations, confirmed_in_statement: true,
+        ...data, amount: (credit / 100).toFixed(2), allocations, confirmed_by_operator: true,
         entry_reference: entryReference.trim() || null,
       }))
       if (proof) formData.append("proof", proof)
@@ -164,17 +179,26 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
   return <RepassForm bridge={bridge} title="Registrar recebimento" submitLabel="Confirmar e baixar repasse"
     onClose={onClose} onSubmit={submit} busy={busy} error={error} disabled={!ready} inline={inline} formId={formId}>
     {singleSale ? <>
-      {sources.length > 1 && <p className={styles.formNote}>Preencha só os valores que entraram neste depósito.</p>}
+      {sources.length > 1 && <p className={styles.formNote}>Confira os valores sugeridos e mantenha apenas o que entrou neste depósito.</p>}
       <div className={styles.formGrid}>
-        {sources.map((row) => (
-          <label className={styles.field} key={row.key}>
+        {sources.map((row) => <Fragment key={row.key}>
+          <label className={styles.field}>
             <span>{receivedLabels[row.source]}{sources.length === 1 && " *"} <InfoTip floating insideLabel
               label={`Sobre o valor de ${labels[row.source]}`}>Informe apenas a parte deste tipo que entrou no depósito.</InfoTip></span>
             <input form={formId} required={sources.length === 1} inputMode="decimal" placeholder="0,00"
               value={lines[row.key] ?? ""} onChange={(event) => setManualLines({ ...lines, [row.key]: formatCurrencyInput(event.target.value) })} />
+            {row.available > row.outstanding && <small>Histórico a comprovar: {asMoney(row.available - row.outstanding)}.</small>}
             {cents(lines[row.key]) > row.available && <small className={styles.error}>Saldo disponível {asMoney(row.available)}</small>}
           </label>
-        ))}
+          {row.available > row.outstanding && row.outstanding > 0 && cents(lines[row.key]) > 0 && (
+            <label className={styles.field}>
+              <span>Parte do crédito que comprova o histórico de {labels[row.source]}</span>
+              <input form={formId} inputMode="decimal" value={historyAmount(row)} onChange={(event) =>
+                setHistoryLines({ ...historyLines, [row.key]: formatCurrencyInput(event.target.value) })} />
+              {invalidHistory(row) && <small className={styles.error}>Confira a divisão entre o histórico e o saldo a receber.</small>}
+            </label>
+          )}
+        </Fragment>)}
       </div>
       {sources.length > 1 && credit > 0 && <strong>Total recebido {asMoney(credit)}</strong>}
     </> : <>
@@ -189,27 +213,28 @@ function CreditForm({ bridge, selected, onClose, onSaved, inline = false }) {
     </>}
     <div className={styles.bankFields}>
       <label className={styles.field}>
-        <span>Dia em que entrou * <InfoTip floating insideLabel label="Sobre o dia em que entrou">Copie a data em que o banco creditou o depósito no extrato.</InfoTip></span>
+        <span>Dia em que entrou * <InfoTip floating insideLabel label="Sobre o dia em que entrou">Informe a data em que a empresa recebeu o crédito.</InfoTip></span>
         <input form={formId} required type="date" value={data.credit_date} onChange={(event) => change("credit_date", event.target.value)} />
       </label>
       {bankOptions.length !== 1 && (
         <label className={styles.field}>
-          <span>Conta bancária * <InfoTip floating insideLabel label="Sobre a conta bancária">Selecione a conta da empresa em que o depósito aparece no extrato.</InfoTip></span>
+          <span>Conta bancária * <InfoTip floating insideLabel label="Sobre a conta bancária">Selecione a conta da empresa que recebeu o crédito.</InfoTip></span>
           <select form={formId} required value={data.bank_account_id} onChange={(event) => change("bank_account_id", event.target.value)}>
             <option value="">Selecione</option>{bankOptions.map((row) => <option value={row.id} key={row.id}>{row.label}</option>)}
           </select>
         </label>
       )}
       <label className={styles.field}>
-        <span>Referência no extrato * <InfoTip floating insideLabel label="Sobre a referência no extrato">Copie o identificador que o banco mostra para esse depósito. Ele evita registrar o mesmo crédito duas vezes na conta.</InfoTip></span>
+        <span>Referência do recebimento * <InfoTip floating insideLabel label="Sobre a referência do recebimento">Use o identificador do banco ou a referência interna que identifica esse recebimento.</InfoTip></span>
         <input form={formId} required maxLength={100} value={data.reference} onChange={(event) => change("reference", event.target.value)} />
       </label>
     </div>
     {bankOptions.length === 1 && <p className={styles.formNote}>Conta bancária <strong>{bankOptions[0].label}</strong></p>}
+    <p className={styles.formNote}>Ao confirmar, você declara que o crédito entrou na conta e na data informadas. Seu usuário fica na auditoria.</p>
     <details className={styles.breakdown}>
       <summary>{proof ? "Comprovante anexado" : "Anexar comprovante (opcional)"}</summary>
       <label className={styles.field}>
-        <span>Comprovante bancário (até 3 MB) <InfoTip floating insideLabel label="Sobre o comprovante bancário">Se tiver o arquivo que identifica o depósito, você pode anexá-lo. Conferir o extrato é suficiente para registrar o recebimento.</InfoTip></span>
+        <span>Comprovante bancário (até 3 MB) <InfoTip floating insideLabel label="Sobre o comprovante bancário">Se tiver o arquivo que identifica o depósito, você pode anexá-lo. O anexo é opcional.</InfoTip></span>
         <input form={formId} type="file" accept="application/pdf,image/jpeg,image/png,image/gif,image/webp"
           onChange={(event) => setProof(event.target.files[0] || null)} />
       </label>
@@ -359,7 +384,7 @@ export function UnitBankRepasses({ bridge, saleId, onChanged, canRegister = true
       <CreditForm inline bridge={bridge} selected={[sale]} onClose={() => setRegistering(false)} onSaved={saved} />
     ) : (
       <>
-        {needsHistoryReview && <p className={styles.formNote}>Recebimento sem extrato? Use <strong>Regularizar histórico</strong> na lista de unidades.</p>}
+        {needsHistoryReview && <p className={styles.formNote}>Valor antigo sem conta ou data conhecida? Use <strong>Regularizar histórico</strong> na lista de unidades.</p>}
         <dl className={styles.totals}>
           {amountFields.map(([key, label]) => {
             const total = sale.amounts.reduce((sum, row) => sum + Number(row[key]), 0)
@@ -387,7 +412,7 @@ export function UnitBankRepasses({ bridge, saleId, onChanged, canRegister = true
         {credit.credit_date && <span>{credit.credit_date.split("-").reverse().join("/")}</span>}
         <div className={styles.actions}>
           {credit.proof_name && <button type="button" className={styles.secondary} onClick={() => download(credit)}>Comprovante</button>}
-          {credit.bank_account_id && credit.can_manage && !credit.proof_name && <span>Conferido no extrato · sem anexo</span>}
+          {credit.bank_account_id && credit.can_manage && !credit.proof_name && <span>Registrado sem anexo</span>}
           {credit.can_manage && bridge.canDelete?.("receivable") && ConfirmDialog && (
             <button type="button" className={styles.secondary} onClick={() => setDialog({ kind: "reverse", credit })}>
               {credit.allocations.some((item) => item.sale_id !== saleId) ? "Estornar lote" : "Estornar"}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Pagination as LocalPagination } from "../../components/Pagination.jsx"
 import { listUnitSaleValueHistory } from "../../services/constructionApi.js"
-import { formatBusinessDateTime } from "../../utils/brazilDate.js"
+import { formatBusinessDate, formatBusinessDateTime } from "../../utils/brazilDate.js"
 import appStyles from "../../App.module.css"
 import styles from "./UnitSaleValueHistory.module.css"
 
@@ -19,6 +19,14 @@ const fields = {
 const changesFor = (item) => {
   const changes = Object.entries(fields).filter(([key]) => item.old_data[key] !== item.new_data[key])
     .map(([key, label]) => ({ key, label, before: money(item.old_data[key]), after: money(item.new_data[key]) }))
+  if (item.old_data.financing_completed !== item.new_data.financing_completed) {
+    changes.push({ key: "financing_completed", label: "Financiamento concluído",
+      before: item.old_data.financing_completed ? "Sim" : "Não", after: item.new_data.financing_completed ? "Sim" : "Não" })
+  }
+  if (item.old_data.financing_date !== item.new_data.financing_date) {
+    changes.push({ key: "financing_date", label: "Data de conclusão",
+      before: formatBusinessDate(item.old_data.financing_date), after: formatBusinessDate(item.new_data.financing_date) })
+  }
   const previous = new Map((item.old_data.documentations ?? []).map((row) => [row.documentation_type_id, row]))
   const current = new Map((item.new_data.documentations ?? []).map((row) => [row.documentation_type_id, row]))
   for (const id of new Set([...previous.keys(), ...current.keys()])) {
@@ -60,9 +68,9 @@ export function UnitSaleValueHistory({ bridge, unit }) {
   }, [bridge, unit.id, unit.updatedAt, page, pageSize, direction, refresh])
 
   return (
-    <section className={styles.panel} aria-label="Alterações de valores">
+    <section className={styles.panel} aria-label="Alterações de valores e financiamento">
       <div className={appStyles.tableHeaderRow}>
-        <h2>Alterações de valores</h2>
+        <h2>Alterações de valores e financiamento</h2>
         <div className={styles.actions}>
           <label className={styles.order}>
             Ordem

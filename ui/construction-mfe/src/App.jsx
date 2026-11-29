@@ -124,6 +124,7 @@ import {
   approveConstructionMeasurement,
   confirmConstructionUnitSale,
   updateDeliveredSale,
+  updateSaleFinancing,
   listConstructionUnitSales,
   terminationTermsError,
   createConstructionBlock,
@@ -1515,6 +1516,14 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const [saleTargetUnit, setSaleTargetUnit] = useState(null)
   const [saleRepassRevision, setSaleRepassRevision] = useState(0)
   const saleEditorRequest = useRef(null)
+  const [originalSaleFields, setOriginalSaleFields] = useState({})
+  const changedSaleFields = Object.keys(originalSaleFields).filter((key) =>
+    JSON.stringify(originalSaleFields[key]) !== JSON.stringify(saleUnitForm[key]))
+  const financingOnly = Boolean(saleTargetUnit?.currentSaleId) &&
+    ("financingCompleted" in originalSaleFields || "financingDate" in originalSaleFields) &&
+    changedSaleFields.every((key) => key === "financingCompleted" || key === "financingDate")
+  const forecastChanged = salePaymentSourceDefinitions.some((source) =>
+    !SALE_INSTALLMENT_SOURCE_TYPES.includes(source.sourceType) && changedSaleFields.includes(source.amountField))
   const [terminationUnit, setTerminationUnit] = useState(null)
   const [transferUnit, setTransferUnit] = useState(null)
   const canConfigureNfseReceivables = Boolean(bridge?.canCreate?.("receivable") && bridge?.canRead?.("fiscal_documents"))
@@ -2849,6 +2858,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     void loadDocumentationTypes()
     const request = Symbol()
     saleEditorRequest.current = request
+    setOriginalSaleFields({})
     if (unit.status === "delivered") {
       try {
         unit = await getConstructionUnit({ bridge, unitId: unit.id })
@@ -3049,6 +3059,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         unitId: rebuildPlanUnit.id,
         saleData: {
           ...saleForm,
+          expectedUpdatedAt: rebuildPlanUnit.updatedAt,
           firstDueDate: resolveBalanceDueDate(saleForm),
           paymentSources: buildSalePaymentSourcesFromForm(saleForm),
           documentations: buildSaleDocumentationsFromForm(saleForm),
@@ -3748,6 +3759,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   }
 
   const handleSaleUnitChange = (field, value) => {
+    setOriginalSaleFields((fields) => field in fields ? fields : { ...fields, [field]: saleUnitForm[field] })
     setSaleUnitForm((currentForm) => ({ ...currentForm, [field]: value }))
   }
 
@@ -3778,7 +3790,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       return
     }
 
-    const validationError = (isDelivered
+    const validationError = financingOnly ? null : (isDelivered
       ? saleDocumentationError(saleUnitForm)
       : requiredSaleFieldError(saleUnitForm, saleTargetUnit.status === "sold"))
       ?? terminationTermsError(saleUnitForm.terminationTerms)
@@ -3791,7 +3803,13 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     try {
       const documentations = buildSaleDocumentationsFromForm(saleUnitForm)
       const paymentSources = buildSalePaymentSourcesFromForm(saleUnitForm)
-      if (isDelivered) {
+      if (financingOnly) {
+        await updateSaleFinancing({
+          bridge, unitId: saleTargetUnit.id, saleId: saleTargetUnit.currentSaleId,
+          expectedUpdatedAt: saleTargetUnit.updatedAt, saleData: saleUnitForm,
+        })
+        bridge?.feedback?.success?.("Financiamento atualizado.")
+      } else if (isDelivered) {
         const updatedSale = await updateDeliveredSale({
           bridge,
           unitId: saleTargetUnit.id,
@@ -3814,6 +3832,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           unitId: saleTargetUnit.id,
           saleData: {
             ...saleUnitForm,
+            expectedUpdatedAt: saleTargetUnit.updatedAt,
             firstDueDate: resolveBalanceDueDate(saleUnitForm),
             paymentSources,
             documentations,
@@ -5340,6 +5359,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
 
       {isSaleModalOpen ? (
         <SaleUnitModal
+          financingOnly={financingOnly}
+          forecastChanged={forecastChanged}
           saleForm={saleUnitForm}
           unit={saleTargetUnit}
           people={personSummaries}
@@ -10503,6 +10524,8 @@ function SaleDocumentationEditor({ saleForm, onChange, documentationTypes, loadi
 }
 
 function SaleUnitModal({
+  financingOnly,
+  forecastChanged,
   saleForm,
   unit,
   people,
@@ -10605,7 +10628,7 @@ function SaleUnitModal({
           {isDelivered && (
             <p className={styles.metricHint}>Unidade entregue. Salve as alterações na composição da venda.</p>
           )}
-          {isEditing && !isDelivered ? (
+          {isEditing && !isDelivered && !financingOnly ? (
             <p className={styles.metricHint}>
               {downPaymentTotal > 0.01
                 ? "Salvar atualiza a venda e refaz as parcelas em aberto. As parcelas pagas são preservadas."
@@ -10617,7 +10640,7 @@ function SaleUnitModal({
               <strong>A composição atual da venda não foi carregada.</strong> Feche e abra a edição novamente.
             </p>
           ) : null}
-          {divergesFromReceivable ? (
+          {divergesFromReceivable && !financingOnly ? (
             <p className={styles.metricHint}>
               <strong>Atenção:</strong> o contas a receber desta unidade está em{" "}
               {formatMoney(composition.receivableTotal)} e a composição acima soma{" "}
@@ -10634,7 +10657,7 @@ function SaleUnitModal({
               onChange={(value) => onChange("buyerPersonId", value)}
               knownPeople={people}
               emptyLabel={isDelivered ? "Comprador não informado" : "Buscar comprador pelo nome"}
-              required={!isDelivered}
+              required={!isDelivered && !financingOnly}
             />
             <PersonPicker
               label="Comprador secundário"
@@ -10763,20 +10786,29 @@ function SaleUnitModal({
                 <input
                   type="checkbox"
                   checked={saleForm.financingCompleted}
-                  disabled
+                  disabled={loading || compositionLoading || compositionFailed}
+                  onChange={(event) => {
+                    onChange("financingCompleted", event.target.checked)
+                    if (!event.target.checked) onChange("financingDate", "")
+                  }}
                 />
                 <span>Financiamento concluído <InfoTip floating insideLabel label="Sobre financiamento concluído">Indica se o financiamento da venda foi concluído. Consulte Recebimentos do banco para ver os valores recebidos.</InfoTip></span>
               </label>
               <label className={styles.filterControl}>
-                <span>Data do financiamento <InfoTip floating insideLabel label="Sobre a data do financiamento">Data da conclusão do financiamento. A data de cada depósito aparece em Recebimentos do banco.</InfoTip></span>
+                <span>Data do financiamento{saleForm.financingCompleted && (!unit?.financingCompleted || unit?.financingDate) ? " *" : ""} <InfoTip floating insideLabel label="Sobre a data do financiamento">Data da conclusão do financiamento. A data de cada depósito aparece em Recebimentos do banco.</InfoTip></span>
                 <input
                   type="date"
                   value={saleForm.financingDate}
-                  readOnly
+                  required={saleForm.financingCompleted && (!unit?.financingCompleted || Boolean(unit?.financingDate))}
+                  disabled={loading || compositionLoading || compositionFailed || (!saleForm.financingCompleted && !saleForm.financingDate)}
+                  max={brazilTodayISO()}
+                  onChange={(event) => onChange("financingDate", event.target.value)}
                 />
               </label>
             </div>
-            {isEditing && bankRepasses}
+            {isEditing && bankRepasses && (forecastChanged
+              ? <p className={styles.metricHint}>Salve a previsão de repasse para registrar um depósito com os valores atualizados.</p>
+              : bankRepasses)}
           </div>
 
           {isEditing ? (

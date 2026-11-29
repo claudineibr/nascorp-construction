@@ -120,6 +120,7 @@ from app.schemas.construction import (
     ConstructionUnitInstallmentPaymentRequest,
     ConstructionUnitReserveRequest,
     ConstructionDeliveredSaleUpdateRequest,
+    ConstructionUnitFinancingUpdateRequest,
     ConstructionUnitSaleConfirmRequest,
     ConstructionUnitTerminationReactivateRequest,
     ConstructionUnitTerminationRequest,
@@ -1254,12 +1255,12 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         *,
         company_id: UUID,
         unit_id: UUID,
-        request: ConstructionUnitSaleConfirmRequest | ConstructionDeliveredSaleUpdateRequest,
+        request: ConstructionUnitSaleConfirmRequest | ConstructionDeliveredSaleUpdateRequest | ConstructionUnitFinancingUpdateRequest,
         actor_user_id: UUID | None = None,
         actor_person_id=None,
     ) -> ConstructionUnit:
         unit = await self._editable_transfer_unit(company_id, unit_id)
-        if isinstance(request, ConstructionDeliveredSaleUpdateRequest):
+        if isinstance(request, (ConstructionDeliveredSaleUpdateRequest, ConstructionUnitFinancingUpdateRequest)):
             return await self._update_delivered_sale(unit, request, actor_user_id, actor_person_id)
         unit = await self._get_unit(company_id=company_id, unit_id=unit_id)
 
@@ -1277,6 +1278,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_UNIT_INVALID_STATUS",
             )
 
+        if request.expected_updated_at is not None and request.expected_updated_at != unit.updated_at:
+            raise ConstructionResourceInUseError(
+                message="A venda foi alterada. Reabra a edição para conferir os dados atuais.",
+            )
         updating_sale = unit.status == ConstructionUnitStatus.SOLD and unit.current_sale_id is not None
         sale_price = request.sale_price or unit.sale_price
         if sale_price is None or sale_price <= Decimal("0"):
@@ -1351,6 +1356,15 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_UNIT_WITHOUT_INSTALLMENT_SOURCE",
             )
 
+        previous_sale = await self._get_active_current_sale(unit=unit)
+        old_financing = self._financing_snapshot(
+            unit.financing_completed, unit.financing_date, (previous_sale.payment_sources or []) if previous_sale else [],
+        )
+        if updating_sale and "financing_completed" not in request.model_fields_set:
+            request.financing_completed = unit.financing_completed
+        if updating_sale and "financing_date" not in request.model_fields_set:
+            request.financing_date = unit.financing_date
+        self._validate_financing_completion(unit, request.financing_completed, request.financing_date)
         self._validate_sale_financing_date(request.financing_date, payment_sources)
 
         await self._replace_unit_payment_sources(unit=unit, payment_sources=payment_sources)
@@ -1375,12 +1389,23 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
 
         project = await self.repository.get_project(company_id=company_id, project_id=unit.project_id)
         sale = await self._upsert_current_sale(
+            sale=previous_sale,
             unit=unit,
             project=project,
             request=request,
             payment_sources=payment_sources,
             documentations=documentations,
             actor_user_id=actor_user_id,
+        )
+        new_financing = self._financing_snapshot(unit.financing_completed, unit.financing_date, payment_sources)
+        changed_at = datetime.now(UTC)
+        if updating_sale and old_financing != new_financing:
+            unit.updated_at = changed_at
+        await self._record_sale_value_change(
+            unit=unit, sale=sale, old_data=old_financing,
+            new_data=new_financing,
+            reason="Atualização do financiamento da venda." if updating_sale else "Registro do financiamento na venda.",
+            actor_user_id=actor_user_id, actor_person_id=actor_person_id, changed_at=changed_at,
         )
         sale_event = self._build_unit_sold_event(
             unit=unit,
@@ -1426,7 +1451,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             f"[delivered_unit_sale] salvar: company_id={unit.company_id} unit_id={unit.id} "
             f"sale_id={request.sale_id} status={unit.status} user={actor_user_id}"
         )
-        if unit.status != ConstructionUnitStatus.DELIVERED:
+        financing_only = isinstance(request, ConstructionUnitFinancingUpdateRequest)
+        if unit.status != ConstructionUnitStatus.DELIVERED and not (financing_only and unit.status == ConstructionUnitStatus.SOLD):
             raise ConstructionInvalidValueError(
                 message="Esta edição exige uma unidade entregue.",
                 error_code="CONSTRUCTION_UNIT_INVALID_STATUS",
@@ -1448,6 +1474,26 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         changes = request.model_dump(
             exclude_unset=True, exclude={"sale_id", "documentations", "bank_sources", "termination_terms", "change_reason", "expected_updated_at"},
         )
+        completed = changes.get("financing_completed", unit.financing_completed)
+        financing_date = changes.get("financing_date", unit.financing_date)
+        self._validate_financing_completion(unit, completed, financing_date)
+        old_financing = self._financing_snapshot(unit.financing_completed, unit.financing_date)
+        new_financing = self._financing_snapshot(completed, financing_date)
+        financing_reason = "Atualização da conclusão do financiamento."
+        if financing_only:
+            self._validate_sale_financing_date(financing_date, sale.payment_sources or [])
+            if new_financing != old_financing:
+                await self._record_sale_value_change(
+                    unit=unit, sale=sale, old_data=old_financing, new_data=new_financing, reason=financing_reason,
+                    actor_user_id=actor_user_id, actor_person_id=actor_person_id, changed_at=changed_at,
+                )
+                unit.financing_completed = sale.financing_completed = completed
+                unit.financing_date = sale.financing_date = financing_date
+                unit.updated_at = changed_at
+                await self.repository.commit()
+                await self.repository.refresh(unit)
+            return unit
+
         requested_price = changes.pop("sale_price", None)
         if requested_price is not None and requested_price != unit.sale_price:
             changes["sale_price"] = requested_price
@@ -1488,9 +1534,9 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             documentations=documentations, commission_offset=commission_offset,
         )
         await self._record_sale_value_change(
-            unit=unit, sale=sale, old_data=previous_values, new_data=current_values,
-            reason=request.change_reason, actor_user_id=actor_user_id, actor_person_id=actor_person_id,
-            changed_at=changed_at,
+            unit=unit, sale=sale, old_data=previous_values | old_financing, new_data=current_values | new_financing,
+            reason=request.change_reason if previous_values != current_values else financing_reason,
+            actor_user_id=actor_user_id, actor_person_id=actor_person_id, changed_at=changed_at,
         )
         unchanged_fields = all(getattr(unit, field) == value for field, value in changes.items())
         previous_terms = self._json_safe(sale.termination_terms)
@@ -1588,6 +1634,23 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             )
 
     @staticmethod
+    def _financing_snapshot(completed, financing_date, sources=None):
+        values = {"financing_completed": bool(completed), "financing_date": financing_date.isoformat() if financing_date else None}
+        if sources is not None:
+            for source in ConstructionUnitPaymentSource.SETTLEMENT_SOURCES:
+                total = sum((Decimal(str(row["amount"])) for row in sources if row["source_type"] == source), Decimal("0"))
+                values[source] = format(total, ".2f")
+        return values
+
+    @staticmethod
+    def _validate_financing_completion(unit, completed, financing_date):
+        if completed and not financing_date and (not unit.financing_completed or unit.financing_date is not None):
+            raise ConstructionInvalidValueError(
+                message="Informe a data de conclusão do financiamento.",
+                error_code="CONSTRUCTION_FINANCING_COMPLETION_DATE_REQUIRED",
+            )
+
+    @staticmethod
     def _validate_sale_financing_date(financing_date, payment_sources):
         if financing_date is None:
             return
@@ -1615,6 +1678,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
     async def _upsert_current_sale(
         self,
         *,
+        sale,
         unit: ConstructionUnit,
         project: ConstructionProject | None,
         request: ConstructionUnitSaleConfirmRequest,
@@ -1622,7 +1686,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         documentations: list[dict[str, Any]],
         actor_user_id: UUID | None,
     ) -> ConstructionUnitSale:
-        sale = await self._ensure_current_sale(unit=unit, project=project, actor_user_id=actor_user_id)
+        if sale is None:
+            sale = await self._create_current_sale(unit=unit, project=project, actor_user_id=actor_user_id)
         if request.termination_terms is not None:
             self._update_sale_termination_terms(sale, project, request.termination_terms)
         sale.buyer_person_id = unit.buyer_person_id

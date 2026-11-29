@@ -1127,6 +1127,16 @@ export async function listUnitSaleValueHistory({ bridge, unitId, page = 1, pageS
   return requestJson({ bridge, path: `/v1/construction/units/${unitId}/sale-value-history?${query}` })
 }
 
+export async function updateSaleFinancing({ bridge, unitId, saleId, expectedUpdatedAt, saleData }) {
+  return requestJson({
+    bridge, path: `/v1/construction/units/${unitId}/confirm-sale`, method: "POST",
+    body: {
+      sale_id: saleId, expected_updated_at: expectedUpdatedAt,
+      financing_completed: Boolean(saleData.financingCompleted), financing_date: toNullableString(saleData.financingDate),
+    },
+  })
+}
+
 export async function updateDeliveredSale({ bridge, unitId, saleId, saleData }) {
   const salePrice = toNullableNumber(saleData.salePrice)
   return requestJson({
@@ -1164,6 +1174,7 @@ export async function confirmConstructionUnitSale({ bridge, unitId, saleData }) 
     path: `/v1/construction/units/${unitId}/confirm-sale`,
     method: "POST",
     body: {
+      expected_updated_at: saleData.expectedUpdatedAt ?? null,
       buyer_person_id: saleData.buyerPersonId,
       secondary_buyer_person_id: toNullableString(saleData.secondaryBuyerPersonId),
       broker_person_id: toNullableString(saleData.brokerPersonId),
