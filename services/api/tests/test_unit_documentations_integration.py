@@ -10,6 +10,7 @@ from app.infrastructure.database.models import (
     ConstructionDocumentationType,
     ConstructionProject,
     ConstructionUnit,
+    ConstructionUnitBuyerHistory,
     ConstructionUnitDocumentation,
     ConstructionUnitPaymentSource,
 )
@@ -67,6 +68,7 @@ async def clean_up(session, *, project_id, unit_id, company_id) -> None:
     await session.execute(
         delete(ConstructionUnitPaymentSource).where(ConstructionUnitPaymentSource.unit_id == unit_id)
     )
+    await session.execute(delete(ConstructionUnitBuyerHistory).where(ConstructionUnitBuyerHistory.unit_id == unit_id))
     await session.execute(delete(ConstructionUnit).where(ConstructionUnit.id == unit_id))
     await session.execute(delete(ConstructionProject).where(ConstructionProject.id == project_id))
     await session.execute(

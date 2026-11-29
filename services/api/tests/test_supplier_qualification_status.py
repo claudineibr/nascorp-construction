@@ -13,7 +13,6 @@ no legado antes de virarem codigo:
 """
 
 from decimal import Decimal
-from pydantic import ValidationError
 from uuid import uuid4
 
 import httpx
@@ -146,7 +145,7 @@ async def test_fornecedor_reprovado_tambem_e_salvo_com_o_status_registrado() -> 
 
 
 @pytest.mark.asyncio
-async def test_sem_fornecedor_rejeita_antes_de_consultar_o_erp() -> None:
+async def test_sem_fornecedor_salva_sem_consultar_qualificacao() -> None:
     company_id = uuid4()
     repository = FakeConstructionRepository()
     project = _project(company_id)
@@ -154,13 +153,14 @@ async def test_sem_fornecedor_rejeita_antes_de_consultar_o_erp() -> None:
     client = FakeQualificationClient(status="approved")
     service = ConstructionProjectService(repository=repository, erp_client=client)
 
-    with pytest.raises(ValidationError):
-        await _create_request(
-            service,
-            company_id=company_id,
-            project_id=project.id,
-            supplier_person_id=None,
-        )
+    created = await _create_request(
+        service,
+        company_id=company_id,
+        project_id=project.id,
+        supplier_person_id=None,
+    )
+    assert created.supplier_person_id is None
+    assert created.supplier_qualification_status == "none"
     assert client.calls == []
 
 
