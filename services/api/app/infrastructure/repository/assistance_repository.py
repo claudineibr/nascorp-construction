@@ -1,4 +1,4 @@
-from sqlalchemy import MetaData, Table, Column, DateTime, String, Boolean, select, func, or_, text
+from sqlalchemy import MetaData, Table, Column, String, Boolean, select, func, or_, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import load_only, raiseload, selectinload
 
@@ -6,53 +6,13 @@ from app.infrastructure.database.models.assistance import AssistanceRequest, Ass
 from app.infrastructure.database.models.construction import ConstructionProject, ConstructionUnit
 
 
-persons = Table(
-    "persons",
+assistance_people = Table(
+    "construction_assistance_people",
     MetaData(),
+    Column("company_id", UUID(as_uuid=True)),
     Column("id", UUID(as_uuid=True)),
     Column("name", String),
-    Column("is_active", Boolean),
-    Column("deleted_at", DateTime(timezone=True)),
-    schema="public",
-)
-
-
-person_roles = Table(
-    "person_company_roles",
-    persons.metadata,
-    Column("person_id", UUID(as_uuid=True)),
-    Column("company_id", UUID(as_uuid=True)),
-    Column("role_type_id", UUID(as_uuid=True)),
-    Column("is_active", Boolean),
-    Column("deleted_at", DateTime(timezone=True)),
-    schema="public",
-)
-person_profiles = Table(
-    "person_company_profiles",
-    persons.metadata,
-    Column("person_id", UUID(as_uuid=True)),
-    Column("company_id", UUID(as_uuid=True)),
-    Column("is_active", Boolean),
-    Column("deleted_at", DateTime(timezone=True)),
-    schema="public",
-)
-person_access = Table(
-    "person_companies",
-    persons.metadata,
-    Column("person_id", UUID(as_uuid=True)),
-    Column("company_id", UUID(as_uuid=True)),
-    Column("is_active", Boolean),
-    Column("deleted_at", DateTime(timezone=True)),
-    schema="public",
-)
-role_types = Table(
-    "person_business_role_types",
-    persons.metadata,
-    Column("id", UUID(as_uuid=True)),
-    Column("company_id", UUID(as_uuid=True)),
-    Column("code", String),
-    Column("is_active", Boolean),
-    Column("deleted_at", DateTime(timezone=True)),
+    Column("is_employee", Boolean),
     schema="public",
 )
 
@@ -92,50 +52,16 @@ class AssistanceRepository:
             .with_for_update()
         )
 
-    @staticmethod
-    def company_person_ids(company_id):
-        profiles = select(person_profiles.c.person_id).where(
-            person_profiles.c.company_id == company_id,
-            person_profiles.c.is_active.is_(True),
-            person_profiles.c.deleted_at.is_(None),
-        )
-        access = select(person_access.c.person_id).where(
-            person_access.c.company_id == company_id,
-            person_access.c.is_active.is_(True),
-            person_access.c.deleted_at.is_(None),
-        )
-        return profiles.union(access)
-
     async def valid_people(self, company_id, ids):
         return set(
             (
                 await self.session.scalars(
-                    select(persons.c.id).where(
-                        persons.c.id.in_(ids),
-                        persons.c.id.in_(self.company_person_ids(company_id)),
-                        persons.c.deleted_at.is_(None),
+                    select(assistance_people.c.id).where(
+                        assistance_people.c.id.in_(ids),
+                        assistance_people.c.company_id == company_id,
                     )
                 )
             ).all()
-        )
-
-    def employee_ids(self, company_id):
-        return (
-            select(person_roles.c.person_id)
-            .join(
-                role_types,
-                role_types.c.id == person_roles.c.role_type_id,
-            )
-            .where(
-                person_roles.c.company_id == company_id,
-                person_roles.c.is_active.is_(True),
-                person_roles.c.deleted_at.is_(None),
-                role_types.c.code == "employee",
-                role_types.c.is_active.is_(True),
-                role_types.c.deleted_at.is_(None),
-                or_(role_types.c.company_id.is_(None), role_types.c.company_id == company_id),
-                person_roles.c.person_id.in_(self.company_person_ids(company_id)),
-            )
         )
 
     async def print_branding(self, company_id):
@@ -187,8 +113,9 @@ class AssistanceRepository:
         return dict(
             (
                 await self.session.execute(
-                    select(persons.c.id, persons.c.name).where(
-                        persons.c.id.in_(ids - {None}),
+                    select(assistance_people.c.id, assistance_people.c.name).where(
+                        assistance_people.c.company_id == row.company_id,
+                        assistance_people.c.id.in_(ids - {None}),
                     )
                 )
             ).all()
@@ -297,11 +224,14 @@ class AssistanceRepository:
         ).all()
         return rows, total
 
-    async def labels(self, requests):
+    async def labels(self, company_id, requests):
+        if not requests:
+            return {}, {}, {}
         projects = dict(
             (
                 await self.session.execute(
                     select(ConstructionProject.id, ConstructionProject.name).where(
+                        ConstructionProject.company_id == company_id,
                         ConstructionProject.id.in_({r.project_id for r in requests})
                     )
                 )
@@ -311,6 +241,7 @@ class AssistanceRepository:
             (
                 await self.session.execute(
                     select(ConstructionUnit.id, ConstructionUnit.code).where(
+                        ConstructionUnit.company_id == company_id,
                         ConstructionUnit.id.in_({r.unit_id for r in requests})
                     )
                 )
@@ -319,8 +250,9 @@ class AssistanceRepository:
         people = dict(
             (
                 await self.session.execute(
-                    select(persons.c.id, persons.c.name).where(
-                        persons.c.id.in_(
+                    select(assistance_people.c.id, assistance_people.c.name).where(
+                        assistance_people.c.company_id == company_id,
+                        assistance_people.c.id.in_(
                             {person_id for r in requests for person_id in (r.customer_person_id, r.attendant_person_id)}
                         )
                     )
@@ -351,14 +283,13 @@ class AssistanceRepository:
 
     async def references(self, company_id, kind, search, project_id, reference_id):
         if kind in ("person", "employee"):
-            query = select(persons.c.id, persons.c.name).where(
-                persons.c.deleted_at.is_(None),
-                persons.c.id.in_(self.company_person_ids(company_id)),
+            query = select(assistance_people.c.id, assistance_people.c.name).where(
+                assistance_people.c.company_id == company_id,
             )
             if kind == "employee":
-                query = query.where(persons.c.id.in_(self.employee_ids(company_id)), persons.c.is_active.is_(True))
-            name = persons.c.name
-            identifier = persons.c.id
+                query = query.where(assistance_people.c.is_employee.is_(True))
+            name = assistance_people.c.name
+            identifier = assistance_people.c.id
         elif kind == "project":
             query = select(ConstructionProject.id, ConstructionProject.name).where(
                 ConstructionProject.company_id == company_id, ConstructionProject.deleted_at.is_(None)
@@ -368,10 +299,14 @@ class AssistanceRepository:
             if not self.scope.unrestricted:
                 query = query.where(ConstructionProject.id.in_(self.scope.project_ids))
         else:
-            name = func.concat(ConstructionUnit.code, " - ", func.coalesce(persons.c.name, "Sem comprador vinculado"))
+            name = func.concat(ConstructionUnit.code, " - ", func.coalesce(assistance_people.c.name, "Sem comprador vinculado"))
             query = (
-                select(ConstructionUnit.id, name.label("name"), persons.c.id.label("buyer_person_id"))
-                .outerjoin(persons, (persons.c.id == ConstructionUnit.buyer_person_id) & persons.c.deleted_at.is_(None))
+                select(ConstructionUnit.id, name.label("name"), assistance_people.c.id.label("buyer_person_id"))
+                .outerjoin(
+                    assistance_people,
+                    (assistance_people.c.id == ConstructionUnit.buyer_person_id)
+                    & (assistance_people.c.company_id == ConstructionUnit.company_id),
+                )
                 .where(ConstructionUnit.company_id == company_id, ConstructionUnit.deleted_at.is_(None))
             )
             identifier = ConstructionUnit.id

@@ -24,6 +24,38 @@ from app.schemas.construction.assistance import AssistanceInput
 from tests.integration_database import create_reachable_engine_or_skip
 
 
+@pytest.mark.asyncio
+async def test_assistance_people_use_active_company_link_and_company_name():
+    engine = await create_reachable_engine_or_skip()
+    company_a, company_b, shared, private = (uuid4() for _ in range(4))
+    try:
+        async with async_sessionmaker(engine)() as session:
+            for company in (company_a, company_b):
+                await session.execute(text("INSERT INTO companies (id, legal_name, is_active) VALUES (:id, 'SAT fixture', true)"), {"id": company})
+            for person in (shared, private):
+                await session.execute(text("INSERT INTO persons (id, name, registration_is_shared) VALUES (:id, 'Identity', true)"), {"id": person})
+            for company, person, name, active in (
+                (company_a, shared, "Nome A", True), (company_b, shared, "Nome B", True),
+                (company_b, private, "Privado B", True), (company_a, private, "Inativo A", False),
+            ):
+                await session.execute(text("""
+                    INSERT INTO person_company_profiles (id, company_id, person_id, is_active, registration_data)
+                    VALUES (:id, :company, :person, :active, jsonb_build_object('name', CAST(:name AS text)))
+                """), {"id": uuid4(), "company": company, "person": person, "active": active, "name": name})
+            repository = AssistanceRepository(session, ProjectScope.unlimited())
+            for company, expected_name in ((company_a, "Nome A"), (company_b, "Nome B")):
+                assert await repository.references(company, "person", None, None, shared) == [{"id": shared, "name": expected_name}]
+            assert await repository.references(company_a, "person", None, None, private) == []
+            assert await repository.valid_people(company_a, {shared, private}) == {shared}
+            row = SimpleNamespace(company_id=company_a, project_id=uuid4(), unit_id=uuid4(),
+                                  customer_person_id=private, attendant_person_id=shared, analyst_person_id=None,
+                                  services=[], complaints=[])
+            assert await repository.print_people(row) == {shared: "Nome A"}
+            assert (await repository.labels(company_a, [row]))[2] == {shared: "Nome A"}
+    finally:
+        await engine.dispose()
+
+
 def complaint(provenance="invalid", analyzed=True):
     return SimpleNamespace(
         id=uuid4(),

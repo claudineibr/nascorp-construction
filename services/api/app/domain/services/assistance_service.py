@@ -100,7 +100,7 @@ class AssistanceRequestService:
         row = await self.get(company_id, request_id)
         logger.info(f"[sat] imprimir: company_id={company_id} sat_id={request_id}")
         return {
-            "sat": serialize(row, await self.repository.labels([row])),
+            "sat": serialize(row, await self.repository.labels(company_id, [row])),
             "people": await self.repository.print_people(row),
             **await self.repository.print_location(company_id, row.project_id),
             **await self.repository.print_branding(company_id),

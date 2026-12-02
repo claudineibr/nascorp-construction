@@ -30,7 +30,7 @@ async def get_assistance_service(session=Depends(get_session), ctx=Depends(get_c
 
 
 async def response(service, row):
-    return serialize(row, await service.repository.labels([row]))
+    return serialize(row, await service.repository.labels(row.company_id, [row]))
 
 
 @router.get("", response_model=AssistanceListResponse)
@@ -61,7 +61,7 @@ async def list_requests(
     rows, total = await service.repository.list(
         ctx.company_id, filters, get_business_today(current_business_timezone()), page, page_size
     )
-    labels = await service.repository.labels(rows)
+    labels = await service.repository.labels(ctx.company_id, rows)
     return dict(
         items=[serialize_summary(row, labels) for row in rows],
         total=total,
