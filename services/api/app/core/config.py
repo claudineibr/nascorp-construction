@@ -41,9 +41,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("CONSTRUCTION_INTEGRATION_MODE", "INTEGRATION_MODE"),
     )
     erp_api_url: str = Field(default="http://127.0.0.1:8000", validation_alias=AliasChoices("CONSTRUCTION_ERP_API_URL", "ERP_API_URL"))
-    erp_service_key: str | None = Field(default=None, validation_alias=AliasChoices("CONSTRUCTION_ERP_SERVICE_KEY", "CONSTRUCTION_ERP_API_KEY"))
-    jwt_secret_key: str | None = Field(default=None, validation_alias=AliasChoices("CONSTRUCTION_JWT_SECRET_KEY", "SECRET_KEY"))
-    jwt_algorithm: str = "HS256"
+    erp_service_key: str | None = Field(default=None, validation_alias="CONSTRUCTION_TO_ERP_SERVICE_KEY")
+    erp_inbound_service_key: str | None = Field(default=None, validation_alias="ERP_TO_CONSTRUCTION_SERVICE_KEY")
 
     @field_validator("database_url")
     @classmethod

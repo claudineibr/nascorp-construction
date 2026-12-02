@@ -22,8 +22,8 @@ jobs:
         working-directory: services/api
     env:
       CONSTRUCTION_DATABASE_URL: postgresql+asyncpg://construction_test:construction_test@127.0.0.1:5432/construction_test
-      CONSTRUCTION_ERP_SERVICE_KEY: ci-test-only
-      CONSTRUCTION_JWT_SECRET_KEY: ci-construction-tests-only-secret
+      CONSTRUCTION_TO_ERP_SERVICE_KEY: ci-construction-to-erp-test-only
+      ERP_TO_CONSTRUCTION_SERVICE_KEY: ci-erp-to-construction-test-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

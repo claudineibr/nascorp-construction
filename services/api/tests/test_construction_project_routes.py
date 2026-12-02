@@ -1,15 +1,11 @@
-import base64
-import hashlib
-import hmac
-import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.core import security as security_module
 from app.core.security import get_permission_client
 from app.domain.permissions import ConstructionFeature, PermissionAction
 from app.domain.services.construction_project_service import ConstructionProjectService
@@ -18,14 +14,15 @@ from app.main import create_app
 from app.presentation.routes.construction_projects import get_project_service
 
 
-TEST_SECRET = "construction-route-test-secret"
-
-
 class FakePermissionClient:
     def __init__(self, *, permissions: dict[str, int]) -> None:
         self.permissions = permissions
 
-    async def get_effective_permissions(self, *, company_id: UUID, user_id: UUID) -> EffectivePermissions:
+    async def get_effective_permissions(self, *, company_id: UUID, authorization: str) -> EffectivePermissions:
+        try:
+            user_id = UUID(authorization.removeprefix("Bearer "))
+        except ValueError as exc:
+            raise HTTPException(401, "Sessão inválida") from exc
         return EffectivePermissions(
             company_id=company_id,
             user_id=user_id,
@@ -361,7 +358,6 @@ class FakeProjectService:
 
 
 def create_test_client(*, permissions: dict[str, int], service: "FakeProjectService | None" = None) -> TestClient:
-    security_module.settings.jwt_secret_key = TEST_SECRET
     app = create_app()
     project_service = service or FakeProjectService()
     app.dependency_overrides[get_permission_client] = lambda: FakePermissionClient(permissions=permissions)
@@ -370,20 +366,7 @@ def create_test_client(*, permissions: dict[str, int], service: "FakeProjectServ
 
 
 def make_authorization_header(*, user_id: UUID, purpose=None) -> str:
-    header = {"alg": "HS256", "typ": "JWT"}
-    payload = {"sub": str(user_id), "exp": int((datetime.now(tz=UTC) + timedelta(minutes=10)).timestamp())}
-    if purpose is not None:
-        payload["purpose"] = purpose
-    header_value = base64url_encode(json.dumps(header, separators=(",", ":")).encode())
-    payload_value = base64url_encode(json.dumps(payload, separators=(",", ":")).encode())
-    signed_value = f"{header_value}.{payload_value}".encode()
-    signature = hmac.new(TEST_SECRET.encode(), signed_value, hashlib.sha256).digest()
-    signature_value = base64url_encode(signature)
-    return f"Bearer {header_value}.{payload_value}.{signature_value}"
-
-
-def base64url_encode(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+    return f"Bearer {purpose}:{user_id}" if purpose else f"Bearer {user_id}"
 
 
 def test_create_project_rejects_invalid_jwt() -> None:

@@ -25,7 +25,8 @@ def upgrade() -> None:
     if bind.dialect.name != "postgresql":
         raise RuntimeError("Construction API migrations require PostgreSQL.")
 
-    op.execute(sa.text(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA_NAME}"'))
+    if op.get_context().as_sql or not bind.scalar(sa.text("SELECT to_regnamespace('construction')")):
+        op.execute(sa.schema.CreateSchema(SCHEMA_NAME, if_not_exists=True))
 
     op.create_table(
         "outbox_events",

@@ -28,7 +28,7 @@ class ErpPermissionClient:
         self,
         *,
         company_id: UUID,
-        user_id: UUID,
+        authorization: str,
     ) -> EffectivePermissions:
         if not settings.erp_service_key:
             raise RuntimeError("ERP service key is not configured for Construction permission lookup.")
@@ -36,13 +36,16 @@ class ErpPermissionClient:
         headers = {
             "X-Service-Key": settings.erp_service_key,
             "X-Company-ID": str(company_id),
-            "X-User-ID": str(user_id),
+            "Authorization": authorization,
         }
         async with httpx.AsyncClient(base_url=settings.erp_api_url, timeout=httpx.Timeout(20, connect=5)) as client:
             response = await client.get("/v1/internal/construction/permissions", headers=headers)
             response.raise_for_status()
             payload = response.json()
 
+        unrestricted = payload["record_access_unrestricted"]
+        if not isinstance(unrestricted, bool):
+            raise ValueError("Invalid record access scope from ERP.")
         return EffectivePermissions(
             timezone=payload.get("timezone", "America/Sao_Paulo"),
             can_view_all_unit_signals=payload.get("can_view_all_unit_signals") is True,
@@ -50,10 +53,6 @@ class ErpPermissionClient:
             user_id=UUID(payload["user_id"]),
             person_id=UUID(payload["person_id"]) if payload.get("person_id") else None,
             feature_permissions={key: int(value) for key, value in payload.get("feature_permissions", {}).items()},
-            # Campo AUSENTE e irrestrito, de proposito: ERP anterior ao plano 23
-            # nao manda nada aqui, e fail-closed nesse caso trancaria Obras
-            # inteira para todo mundo numa subida fora de ordem. Presente e
-            # False, manda -- a lista vazia entao nega, e e o que tem de ser.
-            record_access_unrestricted=bool(payload.get("record_access_unrestricted", True)),
-            allowed_project_ids=frozenset(UUID(str(value)) for value in payload.get("allowed_project_ids", ())),
+            record_access_unrestricted=unrestricted,
+            allowed_project_ids=frozenset(UUID(str(value)) for value in payload["allowed_project_ids"]),
         )

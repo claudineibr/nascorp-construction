@@ -148,7 +148,7 @@ def make_contract_status_payload(*, company_id, unit_id, event_id):
 
 
 def test_internal_event_route_rejects_invalid_service_key() -> None:
-    settings.erp_service_key = "expected-key"
+    settings.erp_inbound_service_key = "expected-key"
     app = create_app()
     client = TestClient(app)
 
@@ -162,7 +162,7 @@ def test_internal_event_route_rejects_invalid_service_key() -> None:
 
 
 def test_internal_event_route_applies_cost_center_confirmation() -> None:
-    settings.erp_service_key = "expected-key"
+    settings.erp_inbound_service_key = "expected-key"
     fake_service = FakeProjectService()
     app = create_app()
     app.dependency_overrides[get_project_service] = lambda: fake_service
@@ -186,7 +186,7 @@ def test_internal_event_route_applies_cost_center_confirmation() -> None:
 
 
 def test_internal_event_route_applies_accounts_payable_status_update() -> None:
-    settings.erp_service_key = "expected-key"
+    settings.erp_inbound_service_key = "expected-key"
     fake_service = FakeProjectService()
     app = create_app()
     app.dependency_overrides[get_project_service] = lambda: fake_service
@@ -211,7 +211,7 @@ def test_internal_event_route_applies_accounts_payable_status_update() -> None:
 
 
 def test_internal_event_route_applies_contract_status_update() -> None:
-    settings.erp_service_key = "expected-key"
+    settings.erp_inbound_service_key = "expected-key"
     fake_service = FakeProjectService()
     app = create_app()
     app.dependency_overrides[get_project_service] = lambda: fake_service

@@ -50,7 +50,10 @@ def do_run_migrations(connection: Connection) -> None:
     if connection.dialect.name != "postgresql":
         raise RuntimeError("Construction API migrations require PostgreSQL.")
 
-    connection.execute(sa.text(f'CREATE SCHEMA IF NOT EXISTS "{settings.db_schema}"'))
+    schema_exists = connection.scalar(sa.text("SELECT 1 FROM pg_namespace WHERE nspname = :schema"),
+                                      {"schema": settings.db_schema})
+    if not schema_exists:
+        connection.execute(sa.schema.CreateSchema(settings.db_schema, if_not_exists=True))
     connection.commit()
 
     context.configure(

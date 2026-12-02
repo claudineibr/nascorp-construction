@@ -7,9 +7,7 @@ ERP manda a resposta pronta, e o risco fica sendo o transporte dela.
 Três coisas que quebram em silêncio, cada uma com um teste:
 
 1. **O campo some no meio do caminho** e todo mundo vira irrestrito.
-2. **A ausência do campo tranca a empresa inteira** -- o oposto, e é por isso que
-   o padrão aqui é irrestrito e não fail-closed: ERP anterior ao plano 23 não
-   manda nada, e nessa versão a restrição simplesmente não existe.
+2. **A ausência do campo bloqueia a operação** até o ERP responder com o escopo.
 3. **A fábrica do serviço resolve o contexto de novo** e cada requisição passa a
    bater duas vezes no ERP -- 79 rotas pagando o dobro de latência.
 """
@@ -17,10 +15,10 @@ Três coisas que quebram em silêncio, cada uma com um teste:
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
 
-from app.core import security as security_module
 from app.core.context import ConstructionContext
 from app.core.security import get_permission_client, require_permission
 from app.domain.permissions import ConstructionFeature, PermissionAction
@@ -30,7 +28,7 @@ from app.infrastructure.clients.erp_permissions import ErpPermissionClient
 from app.infrastructure.database.session import get_session
 from app.main import create_app
 from app.presentation.routes.construction_projects import get_project_service
-from tests.test_construction_project_routes import TEST_SECRET, make_authorization_header
+from tests.test_construction_project_routes import make_authorization_header
 
 
 class _RespostaFalsa:
@@ -57,6 +55,12 @@ class _ClienteHttpFalso:
         return None
 
     async def get(self, endpoint, *, headers):
+        assert endpoint == "/v1/internal/construction/permissions"
+        assert headers == {
+            "X-Service-Key": "chave-de-teste",
+            "X-Company-ID": _ClienteHttpFalso.payload["company_id"],
+            "Authorization": f"Bearer {_ClienteHttpFalso.payload['user_id']}",
+        }
         return _RespostaFalsa(_ClienteHttpFalso.payload)
 
 
@@ -66,7 +70,7 @@ async def _buscar(payload, monkeypatch):
     monkeypatch.setattr(modulo_permissoes.settings, "erp_service_key", "chave-de-teste")
     return await ErpPermissionClient().get_effective_permissions(
         company_id=UUID(payload["company_id"]),
-        user_id=UUID(payload["user_id"]),
+        authorization=f"Bearer {payload['user_id']}",
     )
 
 
@@ -102,14 +106,9 @@ async def test_lista_vazia_com_restricao_ligada_nega_de_verdade(monkeypatch) -> 
     assert efetivas.allowed_project_ids == frozenset()
 
 
-async def test_campo_ausente_e_irrestrito_e_nao_tranca_a_empresa(monkeypatch) -> None:
-    """ERP anterior ao plano 23 não manda o campo. Fail-closed aqui tiraria
-    Obras do ar inteira numa subida fora de ordem, e o que falta não é uma
-    concessão: é a feature."""
-    efetivas = await _buscar(_payload_base(), monkeypatch)
-
-    assert efetivas.record_access_unrestricted is True
-    assert efetivas.allowed_project_ids == frozenset()
+async def test_escopo_ausente_na_resposta_do_erp_e_recusado(monkeypatch) -> None:
+    with pytest.raises(KeyError, match="record_access_unrestricted"):
+        await _buscar(_payload_base(), monkeypatch)
 
 
 # --------------------------------------------- do contrato ate o repositorio
@@ -122,11 +121,11 @@ class _ClientePermissaoFalso:
         self.obras = obras
         self.chamadas = 0
 
-    async def get_effective_permissions(self, *, company_id, user_id):
+    async def get_effective_permissions(self, *, company_id, authorization):
         self.chamadas += 1
         return EffectivePermissions(
             company_id=company_id,
-            user_id=user_id,
+            user_id=UUID(authorization.removeprefix("Bearer ")),
             person_id=uuid4(),
             feature_permissions=self.permissoes,
             record_access_unrestricted=self.unrestricted,
@@ -140,7 +139,6 @@ def _app_de_teste(cliente):
     `get_session` entra falso porque o que esta sob teste e a costura do
     contexto ate o repositorio -- nenhuma consulta e emitida.
     """
-    security_module.settings.jwt_secret_key = TEST_SECRET
     app = create_app()
     app.dependency_overrides[get_permission_client] = lambda: cliente
     app.dependency_overrides[get_session] = lambda: SimpleNamespace(info={})
