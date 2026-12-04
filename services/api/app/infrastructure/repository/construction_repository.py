@@ -644,6 +644,35 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         )
         return result.scalars().first()
 
+    async def measurement_cost_items(self, company_id, project_id, selection):
+        measurement = ConstructionMeasurement
+        item = ConstructionMeasurementItem
+        statement = select(
+            measurement.id.label("measurement_id"),
+            measurement.external_accounts_payable_id.label("document_id"),
+            item.product_id,
+            item.service_template_id,
+            func.coalesce(func.nullif(item.product_description, ""), item.description).label("description"),
+            item.description.label("service_description"),
+            item.amount,
+        ).select_from(measurement).join(ConstructionProject, and_(
+            ConstructionProject.id == measurement.project_id,
+            ConstructionProject.company_id == company_id,
+            ConstructionProject.deleted_at.is_(None),
+        )).join(item, and_(item.measurement_id == measurement.id, item.company_id == company_id)).where(
+            measurement.company_id == company_id,
+            measurement.project_id == project_id,
+            measurement.deleted_at.is_(None),
+            item.deleted_at.is_(None),
+            measurement.status.in_(["approved", "paid"]),
+            or_(
+                measurement.external_accounts_payable_id.in_(selection.document_ids),
+                and_(measurement.external_accounts_payable_id.is_(None), measurement.id.in_(selection.origin_ids)),
+            ),
+            *scope_conditions(measurement, self.scope),
+        ).order_by(measurement.id, item.sequence_number)
+        return (await self.session.execute(statement)).mappings().all()
+
     async def list_measurements(self, *, company_id: UUID, project_id: UUID) -> list[ConstructionMeasurement]:
         result = await self.session.execute(
             select(ConstructionMeasurement)

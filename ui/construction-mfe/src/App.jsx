@@ -35,6 +35,7 @@ import { InstallmentObservationModal } from "./features/InstallmentObservationMo
 import { formatUnitType, unitTypeOptions } from "./features/unitTypes.js"
 import { commissionStatusLabel } from "./features/unitCommissions.js"
 import { BankRepassBatches, UnitBankRepasses } from "./features/BankRepasses.jsx"
+import { CostAbcReport } from "./features/CostAbcReport.jsx"
 import { UnitFinancialSummary } from "./features/UnitFinancialSummary.jsx"
 import { ProjectSummaryDashboard } from "./features/ProjectSummaryDashboard.jsx"
 import { brazilTodayISO, setBusinessTimezone, formatBusinessDate } from "./utils/brazilDate.js"
@@ -5269,6 +5270,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
               subtitle="Carteira, custos medidos, margem estimada e rastreabilidade por unidade."
               content={
                 <ReportsPanel
+                  costAbc={bridge.canRead?.("construction_reports") && bridge.canRead?.("accounts_payable")
+                    && bridge.canRead?.("construction_projects") ? <CostAbcReport key={activeProjectId}
+                      bridge={bridge} projectId={activeProjectId} revision={projectDetailRevision} /> : null}
                   units={units}
                   schedulePhases={schedulePhases}
                   measurements={measurements}
@@ -5962,7 +5966,7 @@ function OverviewPanel({
   )
 }
 
-function ReportsPanel({ units, schedulePhases, measurements }) {
+function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
   const approvedMeasurements = measurements.filter((measurement) => ["approved", "paid"].includes(measurement.status))
   const soldUnits = units.filter((unit) => ["sold", "delivered"].includes(unit.status))
   const inventoryValue = units.reduce((total, unit) => total + Number(unit.salePrice ?? 0), 0)
@@ -6016,6 +6020,7 @@ function ReportsPanel({ units, schedulePhases, measurements }) {
 
   return (
     <div className={styles.integrationPanel}>
+      {costAbc}
       <div className={styles.integrationGrid}>
         {reportMetrics.map((item) => (
           <article key={item.label} className={styles.integrationCard}>

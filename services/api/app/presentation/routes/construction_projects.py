@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import Header, APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.construction.cost_abc import MeasurementCostSelection, MeasurementCosts
 from app.schemas.construction.dwelling_report import DwellingReportResponse, DwellingReportOptions
 from app.core.context import ConstructionContext
 from app.core.security import get_construction_context, require_permission, require_service_key
@@ -122,6 +123,18 @@ from app.schemas.construction import (
 
 
 router = APIRouter(prefix="/construction", tags=["construction"])
+
+
+@router.post("/projects/{project_id}/measurement-cost-items", response_model=MeasurementCosts)
+async def measurement_cost_items(
+    project_id: UUID,
+    selection: MeasurementCostSelection,
+    ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.READ)),
+    session: AsyncSession = Depends(get_session),
+):
+    repository = ConstructionRepository(session, scope=ctx.project_scope)
+    items = await repository.measurement_cost_items(ctx.company_id, project_id, selection)
+    return {"items": items}
 
 
 @router.get("/dwelling-report/correspondents", response_model=DwellingReportOptions)
