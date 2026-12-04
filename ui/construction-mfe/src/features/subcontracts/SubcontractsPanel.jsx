@@ -12,7 +12,7 @@ import { Dialog, DirectBillsSection } from "./DirectBillsSection";
 import { ContractPayablesSection } from "./ContractPayablesSection";
 import { SharedPayablesCardTitle, SharedPayablesSection } from "../sharedPayables/SharedPayablesSection";
 import { GlobalOrdersSection } from "./GlobalOrdersSection";
-import { SubcontractItemsTable, itemTotal } from "./SubcontractItemsTable";
+import { SubcontractItemsTable, formatSheetQuantity, itemTotal, quantityDecimal } from "./SubcontractItemsTable";
 import { currencyDecimal, currencyFromNumber, currencyNumber, formatCurrencyInput } from "../../utils/currencyInput";
 import appStyles from "../../App.module.css";
 import styles from "./SubcontractsPanel.module.css";
@@ -62,7 +62,7 @@ const toDraft = (contract) => ({
   global_amount: contract.global_amount ? currencyFromNumber(contract.global_amount) : "",
   items: contract.items.map((item) => ({
     ...item,
-    quantity: plain(item.quantity),
+    quantity: formatSheetQuantity(item.quantity),
     material_unit_price: currencyFromNumber(item.material_unit_price),
     labor_unit_price: currencyFromNumber(item.labor_unit_price),
   })),
@@ -101,7 +101,7 @@ const sheetPayload = (draft) => {
         "labor_unit_price",
       ].filter((key) => item[key] != null).map((key) => [key,
         key.endsWith("_unit_price") ? currencyDecimal(item[key])
-          : key === "quantity" ? plain(item[key]) : item[key],
+          : key === "quantity" ? quantityDecimal(item[key]) : item[key],
       ]),
     ));
   return body;
