@@ -4779,10 +4779,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           </div>
           {viewMode === "projects" ? (
             <div className={styles.heroActions}>
-              <button type="button" className={styles.primaryButton} onClick={() => openCreateProject()}>
-                <Plus size={18} />
-                Nova obra
-              </button>
+              {bridge.canCreate?.("construction_projects") !== false && (
+                <button type="button" className={styles.primaryButton} onClick={() => openCreateProject()}>
+                  <Plus size={18} aria-hidden="true" />
+                  Nova obra
+                </button>
+              )}
               {bridge.canRead?.("construction_projects") && bridge.canCreate?.("construction_projects") && (
                 <button type="button" className={styles.secondaryButton} onClick={() => openCreateProject(true)}>
                   Criar empreitada pelo contrato
@@ -5045,12 +5047,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   : "Inventário comercial com reserva, liberação, medições e venda por unidade."
               }
               action={
-                selectedUnit ? null : (
+                !selectedUnit && bridge.canCreate?.("construction_units") !== false ? (
                   <button type="button" className={styles.primaryButton} onClick={openCreateUnit}>
-                    <Plus size={16} />
+                    <Plus size={16} aria-hidden="true" />
                     Nova unidade
                   </button>
-                )
+                ) : null
               }
               content={
                 selectedUnit ? (
@@ -6636,10 +6638,12 @@ function UnitDetailPanel({
               <h2>Medições da unidade</h2>
               <p className={styles.textMuted}>AP e custos ficam amarrados ao centro analítico desta unidade.</p>
             </div>
-            <button type="button" className={styles.primaryButton} onClick={() => onCreateMeasurement(unit)}>
-              <Plus size={16} />
-              Nova medição
-            </button>
+            {bridge.canCreate?.("construction_measurements") !== false && (
+              <button type="button" className={styles.primaryButton} onClick={() => onCreateMeasurement(unit)}>
+                <Plus size={16} aria-hidden="true" />
+                Nova medição
+              </button>
+            )}
           </div>
           <MeasurementsList
             measurements={measurements}
