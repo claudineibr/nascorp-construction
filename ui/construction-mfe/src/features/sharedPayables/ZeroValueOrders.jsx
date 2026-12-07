@@ -50,7 +50,7 @@ export function ZeroValueOrders({
   const [competenceTo, setCompetenceTo] = useState("")
   const [phases, setPhases] = useState([])
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(50)
+  const [pageSize, setPageSize] = useState(100)
   const [blocks, setBlocks] = useState([])
   const [result, setResult] = useState({ items: [], total: 0, totalPages: 0 })
   const [loading, setLoading] = useState(true)

@@ -84,7 +84,7 @@ function mergeFiles(result, documents, sourceFolders, folderId) {
 export function ProjectFilesPanel({ bridge, projectId, contractWork, RowActionsMenu, ConfirmModal, renderActions, onImported, reloadRevision }) {
   const [result, setResult] = useState(emptyFiles)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(100)
   const [sort, setSort] = useState(defaultSort)
   const [folderId, setFolderId] = useState(null)
   const [search, setSearch] = useState("")

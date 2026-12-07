@@ -56,7 +56,7 @@ export function UnitSaleValueHistory({ bridge, unit }) {
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(100)
   const [direction, setDirection] = useState("desc")
   const [refresh, setRefresh] = useState(0)
   const Pagination = bridge?.components?.Pagination ?? LocalPagination

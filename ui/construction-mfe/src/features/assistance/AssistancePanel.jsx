@@ -93,7 +93,7 @@ export function AssistancePanel({
     opened_to: "",
   })
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(100)
   const [data, setData] = useState({ items: [], total: 0, total_pages: 0 })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")

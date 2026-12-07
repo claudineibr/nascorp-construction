@@ -459,7 +459,7 @@ function BankRepassBatchPanel({ bridge, projectId, projectName, historicalMode, 
   const [depositSelections, setDepositSelections] = useState({})
   const [allWorks, setAllWorks] = useState(false)
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [pageSize, setPageSize] = useState(100)
   const [objects, setObjects] = useState({})
   const [selectHistoryByDefault, setSelectHistoryByDefault] = useState(true)
   const [revision, setRevision] = useState(0)

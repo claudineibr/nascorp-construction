@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { History, Pencil, Plus, RefreshCw, ToggleLeft, ToggleRight, Trash2, Upload } from "lucide-react"
+import { Pagination as LocalPagination } from "../../components/Pagination.jsx"
 
 import appStyles from "../../App.module.css"
 import styles from "./ServiceTemplates.module.css"
@@ -24,6 +25,11 @@ export function ServiceTemplatesPanel({ bridge }) {
   const [search, setSearch] = useState("")
   const [debouncedSearch, setDebouncedSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(100)
+  const Pagination = bridge.components?.Pagination ?? LocalPagination
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(templates.length / pageSize)))
+  const visibleTemplates = templates.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const [reloadKey, setReloadKey] = useState(0)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingTemplate, setEditingTemplate] = useState(null)
@@ -183,7 +189,7 @@ export function ServiceTemplatesPanel({ bridge }) {
             id="service-template-search"
             className={styles.input}
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => { setSearch(event.target.value); setPage(1) }}
             placeholder="Nome do serviço"
           />
         </div>
@@ -193,7 +199,7 @@ export function ServiceTemplatesPanel({ bridge }) {
             id="service-template-status"
             className={styles.select}
             value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
+            onChange={(event) => { setStatusFilter(event.target.value); setPage(1) }}
           >
             <option value="all">Todos</option>
             <option value="active">Somente ativos</option>
@@ -226,7 +232,7 @@ export function ServiceTemplatesPanel({ bridge }) {
               </tr>
             </thead>
             <tbody>
-              {templates.map((template) => (
+              {visibleTemplates.map((template) => (
                 <tr key={template.id}>
                   <td className={styles.colName}>{template.name}</td>
                   <td className={styles.colCount}>{template.sections.length}</td>
@@ -294,6 +300,12 @@ export function ServiceTemplatesPanel({ bridge }) {
               ))}
             </tbody>
           </table>
+        )}
+      </div>
+      <div className={appStyles.paginationSlot}>
+        {!error && templates.length > 0 && (
+          <Pagination currentPage={currentPage} pageSize={pageSize} totalItems={templates.length}
+            isLoading={loading} onPageChange={setPage} onPageSizeChange={setPageSize} />
         )}
       </div>
 

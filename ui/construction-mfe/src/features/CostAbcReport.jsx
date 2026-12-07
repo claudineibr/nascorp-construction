@@ -18,7 +18,7 @@ const columns = [
 export function CostAbcReport({ bridge, projectId, revision }) {
   const [period, setPeriod] = useState({ date_from: "", date_to: "" })
   const [page, setPage] = useState(1)
-  const [size, setSize] = useState(20)
+  const [size, setSize] = useState(100)
   const [showDocuments, setShowDocuments] = useState(false)
   const [documentPage, setDocumentPage] = useState(1)
   const [retry, setRetry] = useState(0)
