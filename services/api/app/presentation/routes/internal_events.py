@@ -9,6 +9,7 @@ from app.domain.exceptions import ConstructionDomainError
 from app.domain.services import ConstructionProjectService
 from app.infrastructure.database.session import get_session
 from app.infrastructure.repository.construction_repository import ConstructionRepository
+from app.infrastructure.repository.data_usage import construction_data_bytes
 from app.infrastructure.repository.event_repository import EventRepository
 from app.schemas.construction import ConstructionMeasurementResponse, ConstructionProjectResponse, ConstructionUnitResponse
 from app.schemas.construction.project import FiscalProjectLookupRequest, FiscalProjectPage
@@ -31,6 +32,15 @@ async def get_project_service(session: AsyncSession = Depends(get_session)) -> C
         repository=ConstructionRepository(session=session),
         event_repository=EventRepository(session=session),
     )
+
+
+@router.get("/data-usage", response_model=int)
+async def company_data_usage(
+    company_id: UUID = Header(alias="X-Company-ID"),
+    _: None = Depends(require_service_key),
+    session: AsyncSession = Depends(get_session),
+):
+    return await construction_data_bytes(session, company_id)
 
 
 @router.get("/fiscal-projects", response_model=FiscalProjectPage)
