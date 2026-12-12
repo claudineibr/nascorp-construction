@@ -4967,6 +4967,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   </button>
                 )
               })}
+              {bridge.canRead?.("construction_budget") && bridge.canRead?.("construction_schedule") && bridge.navigate && (
+                <button type="button" className={styles.projectTabButton}
+                  onClick={() => bridge.navigate("/construction-budgets?project=" + selectedProject.id)}>
+                  Orçamento
+                </button>
+              )}
             </nav>
 
           {projectDetailTab === "serviceInvoices" && ProjectServiceInvoices ? (
