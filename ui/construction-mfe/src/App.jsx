@@ -1,3 +1,4 @@
+import { canRestoreProjectTab } from "./features/initialProjectTab.js"
 import {
   useUnitBankSlipOperations,
   UnitBankSlipOperationDialogs,
@@ -2262,12 +2263,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       setActiveProjectId(project.id)
       setViewMode("projectDetail")
       const requestedTab = bridge.initialProjectTab
-      const canRestoreTab = requestedTab === "units" ||
-        (requestedTab === "schedule" && bridge.canRead?.("construction_schedule")) ||
-        (requestedTab === "serviceInvoices" && ProjectServiceInvoices) ||
-        (requestedTab === "purchaseOrders" && ProjectPurchaseOrders) ||
-        (requestedTab === "accountsPayable" && ProjectAccountsPayable) ||
-        (requestedTab === "accountsReceivable" && ProjectAccountsReceivable)
+      const canRestoreTab = canRestoreProjectTab(requestedTab, bridge, {
+        serviceInvoices: ProjectServiceInvoices,
+        purchaseOrders: ProjectPurchaseOrders,
+        accountsPayable: ProjectAccountsPayable,
+        accountsReceivable: ProjectAccountsReceivable,
+      })
       if (canRestoreTab || !requestedTab || requestedTab === "overview") restoredInitialRoute.current = routeKey
       setProjectDetailTab(canRestoreTab ? requestedTab : "overview")
     }).catch((error) => {
