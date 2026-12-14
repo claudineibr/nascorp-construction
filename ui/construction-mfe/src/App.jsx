@@ -38,6 +38,7 @@ import { commissionStatusLabel } from "./features/unitCommissions.js"
 import { BankRepassBatches, UnitBankRepasses } from "./features/BankRepasses.jsx"
 import { CostAbcReport } from "./features/CostAbcReport.jsx"
 import { UnitFinancialSummary } from "./features/UnitFinancialSummary.jsx"
+import { MeasurementDraftNotice } from "./features/MeasurementDraftNotice.jsx"
 import { ProjectSummaryDashboard } from "./features/ProjectSummaryDashboard.jsx"
 import { brazilTodayISO, setBusinessTimezone, formatBusinessDate } from "./utils/brazilDate.js"
 import { Pagination as StandalonePagination } from "./components/Pagination.jsx"
@@ -1497,6 +1498,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   })
   const [submittingRebuildPlan, setSubmittingRebuildPlan] = useState(false)
   const [itemsTargetMeasurement, setItemsTargetMeasurement] = useState(null)
+  const measurementItemsRequest = useRef(0)
   const [measurementItems, setMeasurementItems] = useState([])
   const [loadingMeasurementItems, setLoadingMeasurementItems] = useState(false)
   const [measurementItemsError, setMeasurementItemsError] = useState(null)
@@ -1560,6 +1562,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const [deleteAdjustmentReason, setDeleteAdjustmentReason] = useState("")
   const [submittingAdjustmentDelete, setSubmittingAdjustmentDelete] = useState(false)
 
+  const canReadMeasurements = bridge.canRead?.("construction_measurements") ?? bridge.version === "standalone"
+  const measurementRequest = useRef(0)
+  const measurementProject = useRef(null)
   const [measurements, setMeasurements] = useState([])
   const [loadingMeasurements, setLoadingMeasurements] = useState(false)
   const [measurementError, setMeasurementError] = useState(null)
@@ -1835,10 +1840,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   }, [activeProjectId, bridge])
 
   const loadMeasurements = useCallback(async () => {
-    if (!activeProjectId) {
-      setMeasurements([])
-      return
-    }
+    if (!activeProjectId || !canReadMeasurements) return
+
+    const requestId = ++measurementRequest.current
+    measurementProject.current = activeProjectId
 
     setLoadingMeasurements(true)
     setMeasurementError(null)
@@ -1847,16 +1852,34 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         bridge,
         projectId: activeProjectId,
       })
+      if (requestId !== measurementRequest.current) return
       setMeasurements(result.items)
       setItemsTargetMeasurement((current) => current
         ? result.items.find((item) => item.id === current.id) ?? current
         : current)
     } catch (requestError) {
-      setMeasurementError(requestError?.message ?? "Não foi possível carregar as medições.")
+      if (requestId === measurementRequest.current) {
+        setMeasurementError(requestError?.message ?? "Não foi possível carregar as medições.")
+      }
     } finally {
-      setLoadingMeasurements(false)
+      if (requestId === measurementRequest.current) setLoadingMeasurements(false)
     }
-  }, [activeProjectId, bridge])
+  }, [activeProjectId, bridge, canReadMeasurements])
+
+  useEffect(() => {
+    ++measurementRequest.current
+    measurementProject.current = null
+    setMeasurements([])
+    setMeasurementError(null)
+    setLoadingMeasurements(false)
+  }, [activeProjectId, canReadMeasurements])
+
+  useEffect(() => {
+    if (viewMode !== "projectDetail" || !activeProjectId || !canReadMeasurements) return
+    if (measurementProject.current !== activeProjectId || ["overview", "reports", "units"].includes(projectDetailTab)) {
+      void loadMeasurements()
+    }
+  }, [activeProjectId, canReadMeasurements, loadMeasurements, projectDetailTab, viewMode])
 
   const loadProjectSummary = useCallback(
     async (projectId) => {
@@ -2030,8 +2053,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     void loadUnits()
     void loadBlocks()
     void loadSchedulePhases()
-    void loadMeasurements()
-  }, [projectDetailTab, loadBlocks, loadMeasurements, loadSchedulePhases, loadUnits, viewMode])
+  }, [projectDetailTab, loadBlocks, loadSchedulePhases, loadUnits, viewMode])
 
   useEffect(() => {
     if (viewMode !== "projectDetail" || projectDetailTab !== "procurement") {
@@ -2067,14 +2089,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       loadBlocks(),
       loadSchedulePhases(),
       loadUnits(),
-      loadMeasurements(),
       loadProcurementRequests(),
       loadProjectSummary(activeProjectId),
     ])
   }, [
     activeProjectId,
     loadBlocks,
-    loadMeasurements,
     loadProjectSummary,
     loadProcurementRequests,
     loadSchedulePhases,
@@ -3870,16 +3890,18 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         return
       }
 
+      const requestId = ++measurementItemsRequest.current
       setLoadingMeasurementItems(true)
       setMeasurementItemsError(null)
       try {
         const result = await listConstructionMeasurementItems({ bridge, measurementId })
-        setMeasurementItems(result.items)
+        if (requestId === measurementItemsRequest.current) setMeasurementItems(result.items)
       } catch (requestError) {
+        if (requestId !== measurementItemsRequest.current) return
         setMeasurementItems([])
         setMeasurementItemsError(requestError?.message ?? "Não foi possível carregar os itens da medição.")
       } finally {
-        setLoadingMeasurementItems(false)
+        if (requestId === measurementItemsRequest.current) setLoadingMeasurementItems(false)
       }
     },
     [bridge]
@@ -4422,6 +4444,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       return
     }
 
+    ++measurementItemsRequest.current
+    setLoadingMeasurementItems(false)
     setItemsTargetMeasurement(null)
     setMeasurementItems([])
     setMeasurementItemsError(null)
@@ -4946,6 +4970,27 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
             units={units}
             schedulePhases={schedulePhases}
           />
+
+          {canReadMeasurements && (
+            <MeasurementDraftNotice
+              key={selectedProject.id}
+              projectId={selectedProject.id}
+              companyId={companyId}
+              measurements={measurements}
+              units={units}
+              error={measurementError}
+              onRetry={loadMeasurements}
+              onExpand={() => {
+                if (!loadingUnits && !units.some((row) => row.projectId === activeProjectId)
+                    && bridge.canRead?.("construction_units")) void loadUnits()
+                if (!loadingSchedule && !schedulePhases.some((row) => row.projectId === activeProjectId)
+                    && bridge.canRead?.("construction_schedule")) void loadSchedulePhases()
+              }}
+              onOpen={openEditMeasurement}
+              busy={loadingMeasurements || loadingSchedule || loadingUnits}
+              canEdit={bridge.canUpdate?.("construction_measurements")}
+            />
+          )}
 
           <section className={styles.projectTabCard}>
             <nav className={styles.projectTabList} aria-label="Abas da obra">

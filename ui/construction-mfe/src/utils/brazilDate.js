@@ -2,13 +2,19 @@ let businessTimezone = "America/Sao_Paulo"
 
 export const setBusinessTimezone = (value) => { businessTimezone = value || "America/Sao_Paulo" }
 
-export const brazilTodayISO = () => {
+export const businessDateKey = (timeZone) => {
   const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: businessTimezone, year: "numeric", month: "2-digit", day: "2-digit",
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
   })
-  const parts = Object.fromEntries(formatter.formatToParts(new Date()).map(({ type, value }) => [type, value]))
-  return `${parts.year}-${parts.month}-${parts.day}`
+  return (value) => {
+    const date = new Date(value)
+    if (!value || Number.isNaN(date.getTime())) return null
+    const parts = Object.fromEntries(formatter.formatToParts(date).map(({ type, value }) => [type, value]))
+    return `${parts.year}-${parts.month}-${parts.day}`
+  }
 }
+
+export const brazilTodayISO = () => businessDateKey(businessTimezone)(new Date())
 
 export const formatBusinessDate = (value) => {
   if (!value) return "-"
