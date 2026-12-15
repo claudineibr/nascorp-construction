@@ -5534,11 +5534,17 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 realized_cost = summary["realized_amount"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 summary["remaining_estimated_cost_amount"] = project.estimated_cost - realized_cost
         except Exception as error:
-            _logger.warning(
-                f"[project_summary] costs_unavailable: company_id={company_id} project_id={project_id} "
-                f"error_type={type(error).__name__}"
-            )
-            summary["purchase_totals_unavailable_reason"] = "Não foi possível consultar os compromissos no ERP agora."
+            if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 403:
+                _logger.info(f"[project_summary] costs_permission_denied: company_id={company_id} project_id={project_id}")
+                summary["purchase_totals_unavailable_reason"] = (
+                    "Seu perfil não tem permissão para consultar os compromissos de compra desta obra."
+                )
+            else:
+                _logger.warning(
+                    f"[project_summary] costs_unavailable: company_id={company_id} project_id={project_id} "
+                    f"error_type={type(error).__name__}"
+                )
+                summary["purchase_totals_unavailable_reason"] = "Não foi possível consultar os compromissos no ERP agora."
         if receivable_ids and self.erp_client is not None:
             try:
                 erp_summary = await self.erp_client.get_receivables_summary(

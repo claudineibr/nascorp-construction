@@ -3822,6 +3822,34 @@ async def test_project_summary_survives_an_erp_refusal_without_leaking_the_url()
     assert "http" not in summary["erp_unavailable_reason"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (403, "Seu perfil não tem permissão para consultar os compromissos de compra desta obra."),
+        (502, "Não foi possível consultar os compromissos no ERP agora."),
+    ],
+)
+async def test_project_summary_distinguishes_purchase_permissions_from_erp_outage(status, message, monkeypatch):
+    company_id, project, _, repository = _build_summary_scenario()
+    erp_client = FakeReceivablesSummaryClient()
+
+    async def get_purchase_totals(**kwargs):
+        request = httpx.Request("GET", "http://onave-api:8000/purchase-totals")
+        httpx.Response(status, request=request).raise_for_status()
+
+    monkeypatch.setattr(erp_client, "get_purchase_totals", get_purchase_totals, raising=False)
+    service = ConstructionProjectService(repository=repository, erp_client=erp_client)
+
+    summary = await service.build_project_summary(company_id=company_id, project_id=project.id, user_id=uuid4())
+
+    assert summary["purchase_totals_unavailable_reason"] == message
+    assert summary["approved_requisition_amount"] is None
+    assert summary["committed_order_amount"] is None
+    assert summary["realized_amount"] is None
+    assert summary["received_amount"] == Decimal("90000.00")
+
+
 def build_sale_scenario(*, sale_price="300000.00"):
     company_id = uuid4()
     repository = FakeConstructionRepository()
