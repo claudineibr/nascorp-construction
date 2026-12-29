@@ -22,6 +22,8 @@ export const quantityDecimal = (value) => {
   return integer.replace(/^0+(?=\d)/, "") + (decimals ? `.${decimals}` : "");
 };
 
+export const isPiece = (unit) => /^(un|und|unid|unidade|pç|pc)\.?$/i.test(unit?.trim());
+
 const unitPrice = (item) =>
   currencyNumber(item.material_unit_price) + currencyNumber(item.labor_unit_price);
 
@@ -38,7 +40,7 @@ const technicalTerms = new Set([
   "MDF", "NBR", "OBR", "OS", "PEAD", "PPR", "PS", "PVC", "SINAPI", "SPDA", "UF", "UV",
 ]);
 
-function sheetLabel(text) {
+export function sheetLabel(text) {
   if (/\p{Ll}{2}/u.test(text)) return text;
   const formatted = text.replace(/[\p{L}\d_]+(?:-\d+)?/gu, (word) => {
     if (/\d|_/.test(word) || technicalTerms.has(word)) return word;
@@ -71,6 +73,7 @@ export function SubcontractItemsTable({
   bridge,
   projectId,
   contractTotal,
+  approved = [],
   items,
   services,
   servicesRestricted,
@@ -87,6 +90,9 @@ export function SubcontractItemsTable({
   const servicesById = new Map(services.map((row) => [row.id, row]));
   const rows = items.flatMap((item, index) => item.active === false
     ? [] : [sheetRow(item, index, servicesById, servicesRestricted, disabled)]);
+  const completed = rows.filter((row) => row.validQuantity && row.remaining === 0).length;
+  const approvedCents = approved.reduce((sum, row) => sum + Math.round(Number(row.grossAmount) * 100), 0);
+  const difference = Math.round(contractTotal * 100) - approvedCents;
   const term = searchable(search.trim());
   const visible = rows.filter(({ key, item, serviceName, incomplete }) =>
     !term || incomplete || key === openKey || searchable(`${item.description} ${serviceName}`).includes(term));
@@ -143,6 +149,13 @@ export function SubcontractItemsTable({
           <Plus size={16} aria-hidden="true" /> Adicionar item
         </button>}
       </div>
+      {approved.length > 0 && completed === rows.length && completed > 0 && difference !== 0 && (
+        <div className={styles.reconcile} role="status">
+          <strong>Quantidades concluídas · {completed} de {rows.length}</strong>
+          <span>Bruto aprovado {money(approvedCents / 100)} · {money(Math.abs(difference) / 100)} {difference > 0 ? "abaixo" : "acima"} do contrato.</span>
+          <span>Confira os arredondamentos por item antes do pagamento. A diferença não gera saldo para medir.</span>
+        </div>
+      )}
       {!visible.length ? (
         <p className={panelStyles.empty}>
           {term ? "Nenhum item encontrado." : disabled ? "Nenhum item cadastrado." : "Nenhum item. Clique em Adicionar item."}
@@ -192,6 +205,9 @@ export function SubcontractItemsTable({
                       </th>
                       <td data-label="Qtd. contratada">
                         {validQuantity ? `${formatSheetQuantity(row.decimal)} ${item.unit_of_measure}` : "—"}
+                        {validQuantity && isPiece(item.unit_of_measure) && !Number.isInteger(row.quantity) && (
+                          <div><span className={styles.warning}>Conferir unidade</span></div>
+                        )}
                       </td>
                       <td data-label="Qtd. medida">
                         {formatSheetQuantity(item.consumed_quantity || 0)} {item.unit_of_measure}
@@ -201,6 +217,13 @@ export function SubcontractItemsTable({
                       <td data-label="Saldo a medir">
                         <strong>{validQuantity ? money(remaining * unitPrice(item)) : "—"}</strong>
                         {validQuantity && <small>{formatSheetQuantity(remaining)} {item.unit_of_measure}</small>}
+                        {incomplete || remaining < 0 || !validQuantity ? (
+                          <span className={styles.warning}>{remaining < 0 ? "Excedido" : "Incompleto"}</span>
+                        ) : remaining === 0 ? (
+                          <span className={styles.done}>Concluído</span>
+                        ) : (
+                          <span className={styles.open}>A medir</span>
+                        )}
                       </td>
                     </tr>
                     {expanded && (

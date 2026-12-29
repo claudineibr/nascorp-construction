@@ -756,8 +756,23 @@ async function requestJson({ bridge, path, method = "GET", body = null, baseUrl 
   return responseType === "blob" ? response.blob() : response.json()
 }
 
-export const subcontractRequest = ({ bridge, path, method = "GET", body = null }) =>
-  requestJson({ bridge, path: `/v1/construction${path}`, method, body })
+const pendingSubcontractReads = new WeakMap()
+
+export const subcontractRequest = ({ bridge, path, method = "GET", body = null }) => {
+  const send = () => requestJson({ bridge, path: `/v1/construction${path}`, method, body })
+  if (!bridge) return send()
+  if (method !== "GET") {
+    pendingSubcontractReads.delete(bridge)
+    return send()
+  }
+  let pending = pendingSubcontractReads.get(bridge)
+  if (!pending) {
+    pending = new Map()
+    pendingSubcontractReads.set(bridge, pending)
+  }
+  if (!pending.has(path)) pending.set(path, send().finally(() => pending.delete(path)))
+  return pending.get(path)
+}
 
 export function fetchProjectCoordinates({ bridge, projectId, address, signal }) {
   const projectPath = projectId ? `/${encodeURIComponent(projectId)}` : ""
@@ -2090,6 +2105,13 @@ export async function createConstructionMeasurementItem({ bridge, measurementId,
   })
 
   return toMeasurementItemView(payload)
+}
+
+export async function reviewConstructionChecklist({ bridge, measurementId, inspectionIds, startDate, endDate }) {
+  await requestJson({
+    bridge, path: `/v1/construction/measurements/${measurementId}/checklist-review`, method: "POST",
+    body: { inspection_ids: inspectionIds, start_date: startDate, end_date: endDate },
+  })
 }
 
 export async function createConstructionMeasurementItems({ bridge, measurementId, items }) {

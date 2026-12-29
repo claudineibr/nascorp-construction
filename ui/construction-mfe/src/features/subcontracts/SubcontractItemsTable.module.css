@@ -1,3 +1,28 @@
+.reconcile {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 0.5rem;
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+  font-size: 0.85rem;
+}
+
+.open, .done, .warning {
+  display: inline-block;
+  margin-top: 0.25rem;
+  border-radius: 0.4rem;
+  padding: 0.12rem 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: normal;
+  box-sizing: border-box;
+}
+.open { color: var(--color-success-text); background: var(--color-success-bg); }
+.done { color: var(--color-info-text); background: var(--color-info-bg); }
+.warning { color: var(--color-warning-text); background: var(--color-warning-bg); }
+
 .sheet,
 .sheet * {
   box-sizing: border-box;

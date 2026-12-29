@@ -34,11 +34,11 @@ async def list_contracts(project_id: UUID,
 
 
 @router.get("/subcontracts/{contract_id}")
-async def contract_detail(contract_id: UUID, version_id: UUID | None = None,
+async def contract_detail(contract_id: UUID, version_id: UUID | None = None, unit_id: UUID | None = None,
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.READ)),
     service: SubcontractService = Depends(get_subcontracts)):
     try:
-        return await service.detail(ctx.company_id, contract_id, version_id)
+        return await service.detail(ctx.company_id, contract_id, version_id, unit_id)
     except ConstructionDomainError as exc:
         raise error(exc) from exc
 

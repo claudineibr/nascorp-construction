@@ -163,20 +163,21 @@ export function SubcontractsCardTitle() {
   );
 }
 
-export function SubcontractsPanel({ bridge, projectId, project, renderActions, RowActionsMenu }) {
+export function SubcontractsPanel({ bridge, projectId, project, renderActions, RowActionsMenu, measurements }) {
   return (
     <SubcontractsWorkspace
       key={`${bridge.companyContext?.companyId}:${projectId}:${bridge.token}`}
       bridge={bridge}
       projectId={projectId}
       project={project}
+      measurements={measurements}
       renderActions={renderActions}
       RowActionsMenu={RowActionsMenu}
     />
   );
 }
 
-function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowActionsMenu }) {
+function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowActionsMenu, measurements = [] }) {
   const canCreate = Boolean(bridge?.canCreate?.("construction_measurements"));
   const canUpdate = Boolean(bridge?.canUpdate?.("construction_measurements"));
   const [rows, setRows] = useState([]);
@@ -347,6 +348,10 @@ function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowA
     : (draft?.items ?? [])
       .filter((item) => item.active !== false)
       .reduce((sum, item) => sum + itemTotal(item), 0);
+  const approved = !totalMode && !dirty && draft?.id
+    ? measurements.filter((row) => row.projectId === projectId && row.subcontractId === draft.id &&
+      ["approved", "paid"].includes(row.status))
+    : [];
   const releaseBlocker = dirty
     ? "Salve a planilha antes de liberar."
     : contractTotal <= 0
@@ -551,6 +556,7 @@ function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowA
                 bridge={bridge}
                 projectId={projectId}
                 contractTotal={contractTotal}
+                approved={approved}
                 items={draft.items}
                 services={services.items}
                 servicesRestricted={services.restricted}

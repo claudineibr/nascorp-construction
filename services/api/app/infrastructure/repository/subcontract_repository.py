@@ -20,13 +20,31 @@ class SubcontractRepository:
 
     async def get(self, company_id, contract_id, lock=False):
         query = select(ConstructionSubcontract).where(ConstructionSubcontract.company_id == company_id,
-            ConstructionSubcontract.id == contract_id, *scope_conditions(ConstructionSubcontract, self.scope))
+            ConstructionSubcontract.id == contract_id, ConstructionSubcontract.deleted_at.is_(None), *scope_conditions(ConstructionSubcontract, self.scope))
         return await self.session.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
 
     async def list(self, company_id, project_id):
         return (await self.session.scalars(select(ConstructionSubcontract).where(
             ConstructionSubcontract.company_id == company_id, ConstructionSubcontract.project_id == project_id,
-            *scope_conditions(ConstructionSubcontract, self.scope)).order_by(ConstructionSubcontract.code))).all()
+            ConstructionSubcontract.deleted_at.is_(None), *scope_conditions(ConstructionSubcontract, self.scope)).order_by(ConstructionSubcontract.code))).all()
+
+    async def unit_consumption(self, company_id, contract_id, project_id, unit_id):
+        usage = ConstructionSubcontractConsumption
+        measurement = ConstructionMeasurement
+        result = await self.session.execute(select(usage.contract_item_id, func.sum(usage.quantity))
+            .join(measurement, measurement.id == usage.measurement_id)
+            .where(usage.company_id == company_id, measurement.company_id == company_id,
+                   measurement.project_id == project_id, measurement.unit_id == unit_id,
+                   measurement.subcontract_id == contract_id, measurement.deleted_at.is_(None),
+                   usage.status == "POSTED", *scope_conditions(measurement, self.scope))
+            .group_by(usage.contract_item_id))
+        return {str(key): str(value) for key, value in result.all()}
+
+    async def active_item(self, company_id, contract_id, item_id):
+        return await self.session.scalar(select(ConstructionSubcontractItem).where(
+            ConstructionSubcontractItem.company_id == company_id, ConstructionSubcontractItem.contract_id == contract_id,
+            ConstructionSubcontractItem.id == item_id, ConstructionSubcontractItem.active.is_(True),
+            *scope_conditions(ConstructionSubcontractItem, self.scope)))
 
     async def items(self, company_id, contract_id, lock=False):
         query = select(ConstructionSubcontractItem).where(ConstructionSubcontractItem.company_id == company_id,

@@ -35,6 +35,7 @@ from app.infrastructure.events import create_construction_integration_dispatcher
 from app.infrastructure.repository.construction_repository import ConstructionRepository
 from app.infrastructure.repository.event_repository import EventRepository
 from app.schemas.construction.project import (
+    ConstructionChecklistReview,
     ConstructionMeasurementPayableLink,
     ConstructionUnitCommissionPaymentMethodRequest,
     ConstructionProjectBuyerUnit,
@@ -1871,6 +1872,25 @@ async def update_measurement_item_inspection(
             actor_user_id=ctx.user_id,
         )
         return ConstructionMeasurementItemInspectionResponse.model_validate(inspection)
+    except ConstructionDomainError as exc:
+        raise _http_error(exc=exc) from exc
+
+
+@router.post("/measurements/{measurement_id}/checklist-review", status_code=status.HTTP_204_NO_CONTENT)
+async def review_measurement_checklist(
+    measurement_id: UUID,
+    request_data: ConstructionChecklistReview,
+    ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.INSPECTION_VERDICT, PermissionAction.UPDATE)),
+    service: ConstructionProjectService = Depends(get_project_service),
+):
+    if not ctx.can(feature=ConstructionFeature.MEASUREMENTS, action=PermissionAction.UPDATE):
+        raise HTTPException(status_code=403, detail="Registrar o período exige permissão de alterar medições.")
+    try:
+        await service.review_measurement_checklist(
+            company_id=ctx.company_id, measurement_id=measurement_id, request=request_data,
+            actor_user_id=ctx.user_id, actor_person_id=ctx.person_id,
+        )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     except ConstructionDomainError as exc:
         raise _http_error(exc=exc) from exc
 

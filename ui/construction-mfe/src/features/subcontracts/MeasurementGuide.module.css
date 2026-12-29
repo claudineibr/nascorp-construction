@@ -1,0 +1,23 @@
+.review, .review *, .actions { box-sizing: border-box; }
+.review {
+  padding: 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+}
+.review summary { cursor: pointer; font-weight: 600; }
+.actions { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; }
+.lines {
+  display: grid;
+  gap: 0.65rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(23rem, 100%), 1fr));
+  border: 1px solid var(--color-border);
+  margin: 1rem 0;
+  min-width: 0;
+}
+.lines legend { font-weight: 600; }
+.lines label, .actions label { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; }
+.lines input[type="checkbox"], .actions input[type="checkbox"] { width: 1.1rem; height: 1.1rem; flex-shrink: 0; }
+.lines small { display: block; }
+.warning { color: var(--color-warning-text); }
+.suggestion { color: var(--color-primary); display: block; margin-top: 0.25rem; }

@@ -42,6 +42,7 @@ class ConstructionSubcontract(SubcontractRecord, Base):
     released_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     released_by_user_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     notes: Mapped[str | None] = mapped_column(Text)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closure_reason: Mapped[str | None] = mapped_column(Text)
     closed_by_user_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
 

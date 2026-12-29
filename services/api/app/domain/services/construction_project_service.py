@@ -3397,8 +3397,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         request: ConstructionMeasurementItemCreate,
         actor_user_id: UUID | None = None,
         commit=True,
+        batch_measurement=None,
+        batch_contract_items=None,
     ) -> ConstructionMeasurementItem:
-        measurement = await self._get_editable_measurement(company_id=company_id, measurement_id=measurement_id)
+        measurement = batch_measurement or await self._get_editable_measurement(company_id=company_id, measurement_id=measurement_id)
 
         contract_item = None
         if measurement.subcontract_id:
@@ -3432,11 +3434,11 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                     error_code="CONSTRUCTION_SERVICE_TEMPLATE_INACTIVE",
                 )
 
-        project_service_ids = await self.repository.project_service_template_ids(
+        project_service_ids = None if contract_item is not None else await self.repository.project_service_template_ids(
             company_id=company_id,
             project_id=measurement.project_id,
         )
-        if project_service_ids and contract_item is None:
+        if project_service_ids:
             if service_template is None:
                 _logger.info(
                     "construction.project_services.rejected measurement_id=%s reason=free_text",
@@ -3467,13 +3469,21 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_MEASUREMENT_ITEM_DESCRIPTION_REQUIRED",
             )
 
-        await self._assert_measurement_item_unique(
-            company_id=company_id,
-            measurement=measurement,
-            service_template=service_template,
-            description=description,
-            subcontract_item_id=request.subcontract_item_id if contract_item else None,
-        )
+        if batch_contract_items is not None and contract_item is not None:
+            if request.subcontract_item_id in batch_contract_items:
+                raise ConstructionInvalidValueError(
+                    message=f"O serviço {description} já faz parte desta medição.",
+                    error_code="CONSTRUCTION_MEASUREMENT_ITEM_DUPLICATE_SERVICE",
+                )
+            batch_contract_items.add(request.subcontract_item_id)
+        else:
+            await self._assert_measurement_item_unique(
+                company_id=company_id,
+                measurement=measurement,
+                service_template=service_template,
+                description=description,
+                subcontract_item_id=request.subcontract_item_id if contract_item else None,
+            )
         if contract_item is None and not request.confirm_unit_duplicate:
             await self._warn_unit_service_duplicate(
                 company_id=company_id,
@@ -3556,9 +3566,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                     )
             await self.repository.flush()
 
+        if not commit:
+            return item
         await self._sync_measurement_amounts_from_items(measurement=measurement)
-        if commit:
-            await self.repository.commit()
+        await self.repository.commit()
         return await self.get_measurement_item(company_id=company_id, item_id=item.id)
 
     async def _assert_measurement_item_unique(
@@ -3626,9 +3637,20 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         _logger.info(f"[measurement] add_items: company_id={company_id} measurement_id={measurement_id} count={len(requests)}")
         created = []
         try:
+            contract_items = None
+            if measurement.subcontract_id:
+                contracts = SubcontractService(self)
+                await contracts.get(company_id, measurement.subcontract_id, lock=True)
+                contract_items = {item.subcontract_item_id for item in
+                                  await contracts.repository.measurement_items(company_id, measurement_id)}
             for request in requests:
                 created.append(await self.create_measurement_item(company_id=company_id,
-                    measurement_id=measurement_id, request=request, actor_user_id=actor_user_id, commit=False))
+                    measurement_id=measurement_id, request=request, actor_user_id=actor_user_id, commit=False,
+                    batch_measurement=measurement, batch_contract_items=contract_items))
+            await self._sync_measurement_amounts_from_items(measurement=measurement)
+            items = await self.repository.list_measurement_items(company_id=company_id, measurement_id=measurement_id)
+            by_id = {item.id: item for item in items}
+            created = [by_id[item.id] for item in created]
             await self.repository.commit()
         except Exception:
             await self.repository.rollback()
@@ -3805,6 +3827,44 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         await self.repository.commit()
         await self.repository.refresh(inspection)
         return inspection
+
+    async def review_measurement_checklist(self, *, company_id, measurement_id, request, actor_user_id, actor_person_id):
+        measurement = await self._get_editable_measurement(company_id=company_id, measurement_id=measurement_id)
+        if not actor_person_id or not measurement.subcontract_id:
+            raise ConstructionInvalidValueError(message="Entre como inspetor e selecione uma medição de empreitada.")
+        self._validate_item_period(start_date=request.start_date, end_date=request.end_date)
+        self._validate_not_in_the_future(start_date=request.start_date, end_date=request.end_date)
+        selected = set(request.inspection_ids)
+        _logger.info(f"[construction] review_checklist: company_id={company_id} measurement_id={measurement_id} actor={actor_user_id} count={len(selected)}")
+        items = await self.repository.list_measurement_items(company_id=company_id, measurement_id=measurement_id)
+        targets = [item for item in items if any(line.id in selected for line in item.inspections)]
+        lines = [line for item in targets for line in item.inspections]
+        if not selected or len(selected) != len(request.inspection_ids) or selected != {line.id for line in lines}:
+            raise ConstructionInvalidValueError(message="Confira todas as verificações de cada ficha selecionada.")
+        for item in targets:
+            if (item.occurrences or item.end_date or item.start_date not in (None, request.start_date)
+                    or item.inspector_person_id not in (None, actor_person_id)
+                    or any(line.company_id != company_id or line.inspector_person_id not in (None, actor_person_id)
+                           or line.status != ConstructionInspectionStatus.PENDING or line.rounds_count or line.rounds
+                           or line.requires_photo or line.requires_comment for line in item.inspections)):
+                raise ConstructionInvalidValueError(message="A ficha mudou ou exige conferência individual. Reabra os itens e confira o inspetor, as datas e as pendências.")
+        name = await self._resolve_actor_name(company_id=company_id, actor_user_id=actor_user_id, actor_person_id=actor_person_id)
+        verified_at = datetime.now(tz=UTC)
+        for item in targets:
+            for line in item.inspections:
+                await self.repository.add(ConstructionInspectionRound(
+                    company_id=company_id, inspection_id=line.id, measurement_item_id=item.id,
+                    sequence_number=1, status=ConstructionInspectionStatus.COMPLIANT, verified_at=verified_at,
+                    inspected_on=get_business_today(current_business_timezone()), inspector_person_id=actor_person_id,
+                    inspector_name=name, recorded_by_user_id=actor_user_id, recorded_by_name=name,
+                    source=ConstructionInspectionRoundSource.MANUAL,
+                ))
+                line.status = ConstructionInspectionStatus.COMPLIANT
+                line.rounds_count = 1
+                line.last_verified_at = verified_at
+            item.inspection_status = ConstructionInspectionStatus.COMPLIANT
+            item.start_date, item.end_date = request.start_date, request.end_date
+        await self.repository.commit()
 
     async def verify_measurement_item_inspection(
         self,

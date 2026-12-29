@@ -70,8 +70,14 @@ class SubcontractService:
         return [{**self.header(row), **(self.measured_amounts(row, measured) if row.pricing_mode == "MEASURED"
             else self.amounts(row, totals, paid))} for row in rows]
 
-    async def detail(self, company_id, contract_id, version_id=None):
+    async def detail(self, company_id, contract_id, version_id=None, unit_id=None):
         row = await self.get(company_id, contract_id)
+        usage = {}
+        if unit_id is not None:
+            unit = await self.projects.get_unit(company_id=company_id, unit_id=unit_id)
+            if unit.project_id != row.project_id:
+                raise ConstructionNotFoundError(resource_name="a unidade da obra")
+            usage = await self.repository.unit_consumption(company_id, contract_id, row.project_id, unit_id)
         items = await self.repository.items(company_id, contract_id)
         names = await self.repository.service_template_names(company_id,
             list({item.service_template_id for item in items if item.service_template_id}))
@@ -81,6 +87,7 @@ class SubcontractService:
                 raise ConstructionNotFoundError(resource_name="a versão do contrato de empreitada")
             consumed = {str(item.id): item.consumed_quantity for item in items}
             return {**version.sheet, "items": [{**item,
+                "unit_consumed_quantity": usage.get(item["id"], "0"),
                 "consumed_quantity": str(consumed.get(item["id"], Decimal("0"))),
                 "remaining_quantity": str(max(Decimal("0"), Decimal(item["quantity"]) -
                     consumed.get(item["id"], Decimal("0"))))} for item in version.sheet["items"]]}
@@ -91,6 +98,7 @@ class SubcontractService:
             "service_template_name": names.get(item.service_template_id),
             "description": item.description, "unit_of_measure": item.unit_of_measure,
             "quantity": str(item.quantity), "material_unit_price": str(item.material_unit_price),
+            "unit_consumed_quantity": usage.get(str(item.id), "0"),
             "labor_unit_price": str(item.labor_unit_price), "consumed_quantity": str(item.consumed_quantity),
             "remaining_quantity": str(item.quantity - item.consumed_quantity), "active": item.active}
             for item in sorted(items, key=lambda item: item.sequence_number)],
@@ -319,6 +327,9 @@ class SubcontractService:
             self.fail("O item não pertence à planilha liberada deste contrato.")
         if measurement.subcontract_version_id and measurement.subcontract_version_id != version.id:
             self.fail("A medição já usa outra versão da planilha; preserve os termos ou inicie uma nova medição.")
+        current = await self.repository.active_item(measurement.company_id, contract.id, contract_item_id)
+        if current is None or current.consumed_quantity + quantity > min(current.quantity, Decimal(snapshot["quantity"])):
+            self.fail(f"Saldo insuficiente para o item {snapshot['description']}. Confira a quantidade executada.")
         return version, snapshot
 
     async def bind_item(self, measurement, item, contract_item_id, quantity, terms=None):

@@ -1172,6 +1172,12 @@ class ConstructionMeasurementItemInspectionUpdate(BaseModel):
     inspector_person_id: UUID | None = None
 
 
+class ConstructionChecklistReview(BaseModel):
+    inspection_ids: list[UUID] = Field(min_length=1, max_length=500)
+    start_date: date
+    end_date: date
+
+
 class ConstructionMeasurementInspectionVerifyRequest(BaseModel):
     """Uma rodada de verificação da linha: a primeira ou uma reinspeção.
 

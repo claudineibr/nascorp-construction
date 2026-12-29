@@ -1876,7 +1876,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
 
   useEffect(() => {
     if (viewMode !== "projectDetail" || !activeProjectId || !canReadMeasurements) return
-    if (measurementProject.current !== activeProjectId || ["overview", "reports", "units"].includes(projectDetailTab)) {
+    if (measurementProject.current !== activeProjectId || ["overview", "reports", "units", "subcontracts"].includes(projectDetailTab)) {
       void loadMeasurements()
     }
   }, [activeProjectId, canReadMeasurements, loadMeasurements, projectDetailTab, viewMode])
@@ -4166,6 +4166,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setSavingMeasurementItem(true)
     try {
       await createConstructionMeasurementItems({ bridge, measurementId: itemsTargetMeasurement.id, items: rows })
+      await Promise.all([loadMeasurementItems(itemsTargetMeasurement.id), loadMeasurements()])
       const created = rows.length
       bridge?.feedback?.success?.(
         created > 1 ? `${created} itens do contrato adicionados à medição.` : "Item do contrato adicionado à medição."
@@ -4176,10 +4177,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       bridge?.feedback?.error?.(
         `${message} Confira a lista antes de reenviar; as linhas são gravadas em conjunto.`
       )
+      await Promise.all([loadMeasurementItems(itemsTargetMeasurement.id), loadMeasurements()])
       return false
     } finally {
-      await loadMeasurementItems(itemsTargetMeasurement.id)
-      await loadMeasurements()
       setSavingMeasurementItem(false)
     }
   }
@@ -4388,12 +4388,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setMeasurementForm({
       ...defaultMeasurementForm,
       unitId: unit?.id ?? selectedUnit?.id ?? units[0]?.id ?? "",
-      schedulePhaseId: schedulePhases[0]?.id ?? "",
+      schedulePhaseId: schedulePhases.length === 1 ? schedulePhases[0].id : "",
     })
     setIsMeasurementModalOpen(true)
   }
 
-  const openEditMeasurement = (measurement, tab = "data") => {
+  const openEditMeasurement = (measurement, tab = "data", justCreated = false) => {
     if (!personSummaries.length) {
       void loadPersonSummaries()
     }
@@ -4404,7 +4404,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       setMeasurementItems([])
     }
     setItemsTargetMeasurement(measurement)
-    void loadMeasurementItems(measurement.id)
+    if (!justCreated) void loadMeasurementItems(measurement.id)
     void loadServiceTemplates(measurement.projectId ?? null)
     setMeasurementModalMode("edit")
     setEditingMeasurementId(measurement.id)
@@ -4515,8 +4515,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         bridge?.feedback?.warning?.("Reabra a medição para salvar os dados e continuar.")
         return
       }
-      openEditMeasurement(savedMeasurement, "items")
-      await loadMeasurements()
+      openEditMeasurement(savedMeasurement, "items", measurementModalMode === "create")
+      setMeasurements((current) => [savedMeasurement, ...current.filter((row) => row.id !== savedMeasurement.id)])
     } catch (requestError) {
       bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível salvar a medição.")
     } finally {
@@ -4564,9 +4564,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         await submitConstructionMeasurement({ bridge, measurementId: measurement.id })
         submitted = true
       }
-      await approveConstructionMeasurement({ bridge, measurementId: measurement.id })
+      const approved = await approveConstructionMeasurement({ bridge, measurementId: measurement.id })
+      setMeasurements((current) => current.map((row) => row.id === approved.id ? approved : row))
+      setItemsTargetMeasurement((current) => current?.id === approved.id ? approved : current)
       bridge?.feedback?.success?.("Medição aprovada com sucesso.")
-      await loadMeasurements()
     } catch (requestError) {
       bridge?.feedback?.error?.(submitted
         ? `A medição foi enviada, mas não foi aprovada. ${requestError?.message ?? "Confira as pendências antes de aprovar novamente."}`
@@ -5316,6 +5317,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           {projectDetailTab === "subcontracts" ? <DomainCard title={<SubcontractsCardTitle />}
             subtitle="Contratos, saldo dos serviços e pagamentos da obra."
             renderContent={(renderActions) => <SubcontractsPanel bridge={bridge}
+              measurements={loadingMeasurements || measurementError ? [] : measurements}
               projectId={activeProjectId} project={selectedProject} renderActions={renderActions} RowActionsMenu={RowActionsMenu} />} /> : null}
 
           {projectDetailTab === "reports" ? (
@@ -5669,10 +5671,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
             <div id="measurement-items-panel" role="tabpanel" aria-labelledby="measurement-items-tab" hidden={measurementTab !== "items"}>
               {itemsTargetMeasurement ? (
                 <MeasurementItemsPanel
-                  key={`${itemsTargetMeasurement.id}:${itemsTargetMeasurement.subcontractId ?? ""}:${itemsTargetMeasurement.subcontractVersionId ?? ""}:${measurementPurpose(itemsTargetMeasurement)}`}
+                  key={`${itemsTargetMeasurement.id}:${itemsTargetMeasurement.subcontractId ?? ""}:${measurementPurpose(itemsTargetMeasurement)}`}
                   bridge={bridge}
                   measurement={itemsTargetMeasurement}
                   unit={units.find((unit) => unit.id === itemsTargetMeasurement.unitId)}
+                  units={units}
+                  phase={schedulePhases.find((p) => p.id === itemsTargetMeasurement.schedulePhaseId)}
                   items={measurementItems}
                   people={personSummaries}
                   serviceTemplates={serviceTemplates}
@@ -11105,6 +11109,8 @@ function SaleUnitModal({
 }
 
 function MeasurementItemsPanel({
+  units,
+  phase,
   bridge,
   measurement,
   unit,
@@ -11195,6 +11201,9 @@ function MeasurementItemsPanel({
             </p>
           ) : measurement.subcontractId && contractPricingMode !== "MEASURED" ? (
             <ContractMeasureItems
+              units={units}
+              phase={phase}
+              onRetry={onRetry}
               bridge={bridge}
               measurement={measurement}
               items={items}

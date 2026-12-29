@@ -4,7 +4,9 @@ import { InfoTip } from "../../components/InfoTip";
 import { PersonPicker } from "../../components/PersonPicker";
 import { subcontractRequest } from "../../services/constructionApi";
 import { money } from "../sharedPayables/SharedPayableLinkModal";
-import { quantityLabel } from "./SubcontractItemsTable";
+import { formatSheetQuantity as quantityLabel, sheetLabel, isPiece } from "./SubcontractItemsTable";
+import { ChecklistReview } from "./ChecklistReview";
+import guide from "./MeasurementGuide.module.css";
 import appStyles from "../../App.module.css";
 import styles from "./SubcontractsPanel.module.css";
 
@@ -16,6 +18,9 @@ const number = (value) => {
 export function ContractMeasureItems({
   bridge,
   measurement,
+  units,
+  phase,
+  onRetry,
   items,
   people,
   serviceTemplates,
@@ -28,14 +33,18 @@ export function ContractMeasureItems({
   const [quantities, setQuantities] = useState({});
   const [inspectorPersonId, setInspectorPersonId] = useState("");
   const [search, setSearch] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     setContract(null);
     setError("");
+    const params = new URLSearchParams();
+    if (measurement.subcontractVersionId) params.set("version_id", measurement.subcontractVersionId);
+    if (measurement.unitId) params.set("unit_id", measurement.unitId);
     subcontractRequest({
       bridge,
-      path: `/subcontracts/${measurement.subcontractId}${measurement.subcontractVersionId ? `?version_id=${measurement.subcontractVersionId}` : ""}`,
+      path: `/subcontracts/${measurement.subcontractId}?${params}`,
     })
       .then((value) => {
         if (active) {
@@ -49,7 +58,7 @@ export function ContractMeasureItems({
     return () => {
       active = false;
     };
-  }, [bridge, measurement.subcontractId, measurement.subcontractVersionId, attempt, onPricingMode]);
+  }, [bridge, measurement.unitId, measurement.subcontractId, measurement.subcontractVersionId, attempt, onPricingMode]);
   if (error) return <section className={`${appStyles.card} ${styles.panel}`}>
     <p role="alert" className={styles.alertText}>{error}</p>
     <button type="button" className={appStyles.secondaryButton} onClick={() => setAttempt((value) => value + 1)}>
@@ -67,6 +76,8 @@ export function ContractMeasureItems({
       (totals[item.subcontractItemId] ?? 0) + number(item.quantity);
     return totals;
   }, {});
+  const sortedUnits = [...units].sort((a, b) => a.code.localeCompare(b.code, "pt-BR", { numeric: true }));
+  const unitIndex = sortedUnits.findIndex((unit) => unit.id === measurement.unitId);
   const rows = (contract?.items ?? [])
     .filter((item) => item.active !== false)
     .map((item) => {
@@ -77,19 +88,38 @@ export function ContractMeasureItems({
       const already = inMeasurement[item.id] ?? 0;
       const available = Math.max(0, number(item.remaining_quantity) - already);
       const quantity = number(quantities[item.id]);
-      return { item, serviceName, unitPrice, already, available, quantity };
+      const matches = Number(item.description.match(/^\s*(\d+)\.[0-9]/)?.[1]) === phase?.sequenceOrder;
+      const totalQuantity = number(item.quantity);
+      const piece = isPiece(item.unit_of_measure);
+      const scale = piece && Number.isInteger(totalQuantity) ? 1 : 1e8;
+      const parts = Math.round(totalQuantity * scale);
+      const share = unitIndex < 0 ? 0 :
+        (Math.floor(parts / units.length) + Number(unitIndex < parts % units.length)) / scale;
+      const approved = number(item.unit_consumed_quantity);
+      const suggestion = already ? 0 : Math.min(available, Math.max(0, Number((share - approved).toFixed(8))));
+      return { item, approved, matches, serviceName, unitPrice, already, available, quantity, suggestion,
+        checkUnit: piece && !Number.isInteger(totalQuantity) };
     });
   const term = search.trim().toLowerCase();
+  const matching = rows.filter((row) => row.matches);
+  const scope = matching.length && !showAll ? matching : rows;
   const visible = term
-    ? rows.filter(({ item, serviceName }) =>
+    ? scope.filter(({ item, serviceName }) =>
         `${serviceName ?? ""} ${item.description}`.toLowerCase().includes(term),
       )
-    : rows;
+    : scope;
+  const suggested = visible.filter(({ suggestion, item, matches }) =>
+    matches && suggestion > 0 && !quantities[item.id]).slice(0, 100);
+  const applySuggestions = () => setQuantities({
+    ...quantities, ...Object.fromEntries(suggested.map(({ item, suggestion }) => [item.id, String(suggestion)])),
+  });
   const filled = rows.filter((row) => row.quantity > 0);
   const over = filled.filter((row) => row.quantity > row.available);
-  const total = filled.reduce((sum, row) => sum + row.quantity * row.unitPrice, 0);
+  const hidden = filled.filter((row) => !visible.includes(row)).length;
+  const total = filled.reduce((sum, row) => sum + Math.round((row.quantity * row.unitPrice + Number.EPSILON) * 100), 0) / 100;
   const submit = async (event) => {
     event.preventDefault();
+    if (!filled.length || hidden || over.length || filled.length > 100 || saving) return;
     const created = await onCreateItems(
       filled.map(({ item, quantity }) => ({
         subcontractItemId: item.id,
@@ -102,15 +132,16 @@ export function ContractMeasureItems({
     if (created) setQuantities({});
   };
   return (
+    <>
+    <ChecklistReview {...{ bridge, measurement, items, saving, onRetry }} />
     <form className={`${appStyles.card} ${styles.panel} ${styles.measureGrid}`} onSubmit={submit}>
       <div className={styles.blockHeader}>
         <div>
           <h4>Itens do contrato {contract ? contract.code : ""}</h4>
           <p className={styles.hint}>
-            Se quiser, escolha o inspetor responsável. Informe a quantidade
-            medida nas linhas dos serviços executados e clique em Adicionar item
-            medido, no fim do quadro. O valor sai do preço contratado, e cada
-            linha vira um item da medição com a FVS do serviço.
+            Etapa do cronograma · {phase?.sequenceOrder} — {sheetLabel(phase?.name ?? "")}.
+            A planilha define o que medir e o preço. A aprovação baixa o saldo do contrato.
+            {unitIndex >= 0 && ` Sugestão para ${sortedUnits[unitIndex].code} pelo rateio entre ${units.length} unidade(s). O rateio desconta o que já foi aprovado aqui. Ajuste à execução real.`}
           </p>
         </div>
       </div>
@@ -124,6 +155,18 @@ export function ContractMeasureItems({
           knownPeople={people}
           emptyLabel="Buscar inspetor pelo nome"
         />
+      </div>
+      <div className={guide.actions}>
+        {matching.length > 0 ? <>
+          <label>
+            <input type="checkbox" checked={!showAll} onChange={() => setShowAll(!showAll)} />
+            Só itens com prefixo {phase.sequenceOrder}. ({matching.length})
+          </label>
+          {unitIndex >= 0 && <button type="button" className={appStyles.secondaryButton}
+            disabled={saving || !suggested.length} onClick={applySuggestions}>
+            Usar sugestões da etapa ({suggested.length})
+          </button>}
+        </> : <span className={guide.warning}>Sem correspondência pela numeração da etapa. Confira os itens da planilha.</span>}
       </div>
       {rows.length > 8 && (
         <label className={styles.searchField}>
@@ -149,20 +192,22 @@ export function ContractMeasureItems({
                 <th>Un.</th>
                 <th>Preço / un.</th>
                 <th>Nesta medição</th>
-                <th>Disponível</th>
-                <th>Qtd. medida</th>
+                <th>Saldo do contrato</th>
+                <th>Qtd. executada*</th>
                 <th>Valor</th>
               </tr>
             </thead>
             <tbody>
-              {visible.map(({ item, serviceName, unitPrice, already, available, quantity }) => (
+              {visible.map(({ item, approved, serviceName, unitPrice, already, available, quantity, suggestion, checkUnit, matches }) => (
                 <tr key={item.id} className={quantity > 0 ? styles.chosen : undefined}>
                   <td>
                     <strong className={styles.serviceName}>
-                      {serviceName ?? item.description}
+                      {sheetLabel(item.description)}
                     </strong>
+                    {checkUnit && <small className={guide.warning}>Quantidade fracionada em {item.unit_of_measure}. Confira a unidade.</small>}
+                    {!matches && matching.length > 0 && <small className={guide.warning}>Prefixo diferente da etapa</small>}
                     {serviceName && serviceName !== item.description && (
-                      <small className={styles.serviceDetail}>{item.description}</small>
+                      <small className={styles.serviceDetail}>{sheetLabel(serviceName)}</small>
                     )}
                   </td>
                   <td>{item.unit_of_measure}</td>
@@ -172,12 +217,12 @@ export function ContractMeasureItems({
                   <td>
                     <div className={styles.quantityCell}>
                       <input
-                        aria-label={`Quantidade medida de ${serviceName ?? item.description}`}
+                        aria-label={`Quantidade medida de ${item.description}`}
                         className={styles.number}
                         type="number"
                         min="0"
                         max={available}
-                        step="any"
+                        step="0.00000001"
                         placeholder="0"
                         value={quantities[item.id] ?? ""}
                         disabled={saving || available <= 0 || already > 0}
@@ -189,16 +234,18 @@ export function ContractMeasureItems({
                       <button
                         type="button"
                         className={styles.iconButton}
-                        disabled={saving || available <= 0 || already > 0}
-                        title="Medir todo o disponível"
-                        aria-label={`Medir todo o disponível de ${serviceName ?? item.description}`}
+                        disabled={saving || suggestion <= 0}
+                        title="Usar sugestão da unidade"
+                        aria-label={`Usar sugestão de ${item.description}`}
                         onClick={() =>
-                          setQuantities({ ...quantities, [item.id]: String(available) })
+                          setQuantities({ ...quantities, [item.id]: String(suggestion) })
                         }
                       >
                         <ArrowDownToLine size={16} aria-hidden="true" />
                       </button>
                     </div>
+                    {approved > 0 && <small className={guide.warning}>Já aprovado aqui · {quantityLabel(approved)} {item.unit_of_measure}</small>}
+                    {suggestion > 0 && <small className={guide.suggestion}>Sugestão · {quantityLabel(suggestion)} {item.unit_of_measure}</small>}
                   </td>
                   <td className={styles.numeric}>
                     {quantity > 0 ? money(quantity * unitPrice) : "-"}
@@ -217,6 +264,15 @@ export function ContractMeasureItems({
           </table>
         )}
       </div>
+      {hidden > 0 && (
+        <div className={guide.actions}>
+          <span role="alert">Há {hidden} linha(s) preenchida(s) fora do filtro. Confira antes de adicionar.</span>
+          <button type="button" className={appStyles.secondaryButton} onClick={() => { setShowAll(true); setSearch(""); }}>
+            Mostrar todos os itens
+          </button>
+        </div>
+      )}
+      {filled.length > 100 && <p role="alert">Adicione até 100 itens por vez.</p>}
       {over.length > 0 && (
         <p role="alert" className={styles.alertText}>
           A quantidade medida passa do disponível em {over.length} serviço(s).
@@ -231,7 +287,7 @@ export function ContractMeasureItems({
         <button
           type="submit"
           className={appStyles.primaryButton}
-          disabled={saving || !filled.length || over.length > 0}
+          disabled={saving || !filled.length || hidden > 0 || filled.length > 100 || over.length > 0}
           aria-describedby={!filled.length ? "contract-measure-hint" : undefined}
         >
           <Plus size={16} aria-hidden="true" />
@@ -241,5 +297,6 @@ export function ContractMeasureItems({
         </button>
       </div>
     </form>
+    </>
   );
 }
