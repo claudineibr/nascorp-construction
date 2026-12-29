@@ -15,6 +15,7 @@ from app.domain.business_clock import BRAZIL_TIMEZONES, current_business_timezon
 from app.domain.project_schedule_status import project_schedule_status
 from app.domain.unit_delivery_date import delivery_calendar_date, delivery_timestamp
 from app.infrastructure.database.models.unit_delivery_audit import ConstructionUnitDeliveryAudit
+from app.infrastructure.database.models.project_responsible import ConstructionProjectResponsible
 from app.domain.constants import (
     MAX_UNIT_SALE_AMOUNT,
     ConstructionInspectionRoundSource,
@@ -304,7 +305,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         await self._require_company_people(
             company_id=company_id,
             actor_user_id=actor_user_id,
-            people={"O cliente da obra": request.customer_person_id},
+            people={"O cliente da obra": request.customer_person_id, **self._responsible_labels(request.responsible_person_ids)},
         )
         existing_project = await self.repository.get_project_by_code(company_id=company_id, code=request.code)
         if existing_project:
@@ -346,6 +347,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             ),
         )
         await self.repository.add(project)
+        if request.responsible_person_ids:
+            await self._apply_project_responsibles(
+                project=project, person_ids=request.responsible_person_ids, actor_user_id=actor_user_id,
+            )
         if project.fiscal_work_code is not None:
             await self.repository.flush_project_fiscal_code(project)
         if source_document is not None:
@@ -446,9 +451,15 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         start_date_from: date | None = None,
         start_date_to: date | None = None,
         buyer_person_id: UUID | None = None,
+        without_diary_today: bool = False,
+        actor_user_id: UUID | None = None,
         page: int,
         page_size: int,
     ) -> tuple[list[ConstructionProject], int, dict[UUID, list]]:
+        excluded_project_ids = None
+        if without_diary_today:
+            status = ConstructionProjectStatus.ACTIVE
+            excluded_project_ids = await self._projects_with_diary_today(company_id=company_id, user_id=actor_user_id)
         items, total = await self.repository.list_projects(
             company_id=company_id,
             search=search,
@@ -457,6 +468,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             start_date_from=start_date_from,
             start_date_to=start_date_to,
             buyer_person_id=buyer_person_id,
+            excluded_project_ids=excluded_project_ids,
             page=page,
             page_size=page_size,
         )
@@ -477,6 +489,19 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         for unit in buyer_units:
             units_by_project.setdefault(unit.project_id, []).append(unit)
         return items, total, units_by_project
+
+    async def _projects_with_diary_today(self, *, company_id, user_id):
+        try:
+            project_ids = await self.erp_client.list_projects_with_diary_today(company_id=company_id, user_id=user_id)
+        except Exception as exc:
+            _logger.warning(f"[construction] diary_filter_unavailable: company_id={company_id} error={type(exc).__name__}")
+            raise ConstructionDomainError(
+                message="Não foi possível consultar o Diário de obra agora. Tente novamente.",
+                status_code=503,
+                error_code="CONSTRUCTION_ERP_INTEGRATION_UNAVAILABLE",
+            ) from exc
+        _logger.info(f"[construction] diary_filter_applied: company_id={company_id} with_entry={len(project_ids)}")
+        return project_ids
 
     async def _resolve_supplier_qualification_status(
         self,
@@ -658,13 +683,15 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
     ) -> ConstructionProject:
         updates = request.model_dump(exclude_unset=True)
         expected_updated_at = updates.pop("expected_updated_at", None)
+        responsible_person_ids = updates.pop("responsible_person_ids", None)
         if updates.pop("fiscal_defaults_only", False):
             project = await self.repository.get_project(company_id=company_id, project_id=project_id, for_update=True)
             if project is None:
                 raise ConstructionNotFoundError(resource_name="a obra")
             updates = {key: updates[key] for key in ("fiscal_work_code", "customer_person_id")
                        if updates.get(key) is not None and getattr(project, key) is None}
-        elif expected_updated_at is not None or any(
+            responsible_person_ids = None
+        elif expected_updated_at is not None or responsible_person_ids is not None or any(
             field in updates for field in ("development_type", "status", "actual_end_date")
         ):
             project = await self.repository.get_project(company_id=company_id, project_id=project_id, for_update=True)
@@ -749,6 +776,11 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             transition_on = get_business_today(current_business_timezone(), instant=datetime.now(UTC)).isoformat()
             self._record_project_completion_transition(project, next_status, transition_on)
 
+        if responsible_person_ids is not None:
+            await self._update_project_responsibles(
+                project=project, person_ids=responsible_person_ids, actor_user_id=actor_user_id,
+            )
+
         self._apply_updates(entity=project, updates=updates)
         if "fiscal_work_code" in updates:
             await self.repository.flush_project_fiscal_code(project)
@@ -765,6 +797,37 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                          f"actor_id={actor_user_id} enabled={project.nfse_receivable_due_days is not None}")
         await self.repository.refresh(project)
         return project
+
+    @staticmethod
+    def _responsible_labels(person_ids):
+        return {f"O engenheiro responsável {position}": person_id for position, person_id in enumerate(person_ids, 1)}
+
+    async def _update_project_responsibles(self, *, project, person_ids, actor_user_id):
+        current = await self.repository.list_active_responsibles(company_id=project.company_id, project_id=project.id)
+        current_ids = {item.person_id for item in current}
+        await self._require_company_people(
+            company_id=project.company_id,
+            actor_user_id=actor_user_id,
+            people=self._responsible_labels([person_id for person_id in person_ids if person_id not in current_ids]),
+        )
+        await self._apply_project_responsibles(
+            project=project, person_ids=person_ids, actor_user_id=actor_user_id, current=current,
+        )
+
+    async def _apply_project_responsibles(self, *, project, person_ids, actor_user_id, current=()):
+        kept = {item.person_id for item in current if item.person_id in person_ids}
+        removed = [item for item in current if item.person_id not in kept]
+        for item in removed:
+            item.removed_at = datetime.now(UTC)
+            item.removed_by_user_id = actor_user_id
+        added = [person_id for person_id in person_ids if person_id not in kept]
+        for person_id in added:
+            await self.repository.add(ConstructionProjectResponsible(
+                company_id=project.company_id, project_id=project.id, person_id=person_id, created_by_user_id=actor_user_id,
+            ))
+        if added or removed:
+            _logger.info(f"[project_responsibles] updated: company_id={project.company_id} project_id={project.id} "
+                         f"actor_id={actor_user_id} added={len(added)} removed={len(removed)}")
 
     @staticmethod
     def _record_project_completion_transition(project, next_status, transition_on):

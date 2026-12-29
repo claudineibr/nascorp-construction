@@ -61,6 +61,7 @@ from app.infrastructure.database.models.unit_buyer_history import ConstructionUn
 
 from app.infrastructure.database.models.unit_sale_value_audit import ConstructionUnitSaleValueAudit
 from app.infrastructure.database.models.unit_delivery_audit import ConstructionUnitDeliveryAudit
+from app.infrastructure.database.models.project_responsible import ConstructionProjectResponsible
 
 _CAMINHO = {
     ConstructionUnitBuyerHistory: (ConstructionUnit, "unit_id"),
@@ -100,6 +101,7 @@ _COM_OBRA = (
     ConstructionProcurementRequest,
     ConstructionProjectServiceTemplate,
     ConstructionProjectDocument,
+    ConstructionProjectResponsible,
 )
 
 # Catálogos da empresa: não pertencem a obra nenhuma.

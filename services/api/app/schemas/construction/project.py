@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.constants import (
     ConstructionBlockStatus,
@@ -97,6 +97,9 @@ def normalize_fiscal_work_code(value):
 FiscalWorkCode = Annotated[str | None, BeforeValidator(normalize_fiscal_work_code)]
 
 
+ResponsiblePeople = Annotated[list[UUID], Field(max_length=20), AfterValidator(lambda ids: list(dict.fromkeys(ids)))]
+
+
 class ConstructionProjectCreate(ConstructionProjectAddressInput):
     code: str = Field(..., min_length=1, max_length=50)
     name: str = Field(..., min_length=1, max_length=255)
@@ -121,6 +124,7 @@ class ConstructionProjectCreate(ConstructionProjectAddressInput):
     land_area: Decimal | None = Field(default=None, gt=0)
     termination_defaults: ConstructionTerminationTerms | None = None
     has_segregated_assets: bool = False
+    responsible_person_ids: ResponsiblePeople = Field(default_factory=list)
 
 
 class ConstructionProjectUpdate(ConstructionProjectAddressInput):
@@ -149,6 +153,7 @@ class ConstructionProjectUpdate(ConstructionProjectAddressInput):
     land_area: Decimal | None = Field(default=None, gt=0)
     termination_defaults: ConstructionTerminationTerms | None = None
     has_segregated_assets: bool | None = None
+    responsible_person_ids: ResponsiblePeople | None = None
 
 
 class FiscalProjectResponse(BaseModel):
@@ -220,6 +225,7 @@ class ConstructionProjectResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     buyer_units: list[ConstructionProjectBuyerUnit] = Field(default_factory=list)
+    responsible_person_ids: list[UUID] = Field(default_factory=list)
     completion_history: list[dict[str, str | None]] | None = Field(default=None, exclude=True)
     schedule_status: str = ""
 

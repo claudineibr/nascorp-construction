@@ -310,6 +310,7 @@ async def list_projects(
     start_date_from: date | None = Query(default=None),
     start_date_to: date | None = Query(default=None),
     buyer_person_id: UUID | None = Query(default=None),
+    without_diary_today: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
     # O teto de 100 e o do banco, nao o da tela: a lista de obras pagina no
     # servidor e o seletor de itens por pagina para em 100 pelo mesmo motivo.
@@ -317,17 +318,24 @@ async def list_projects(
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.PROJECTS, PermissionAction.READ)),
     service: ConstructionProjectService = Depends(get_project_service),
 ) -> ConstructionProjectListResponse:
-    items, total, buyer_units = await service.list_projects(
-        company_id=ctx.company_id,
-        search=search,
-        status=status,
-        development_type=development_type,
-        start_date_from=start_date_from,
-        start_date_to=start_date_to,
-        buyer_person_id=buyer_person_id,
-        page=page,
-        page_size=page_size,
-    )
+    if without_diary_today and not ctx.can(ConstructionFeature.DIARY, PermissionAction.READ):
+        raise HTTPException(status_code=403, detail="Seu perfil não tem acesso ao Diário de obra nesta empresa.")
+    try:
+        items, total, buyer_units = await service.list_projects(
+            company_id=ctx.company_id,
+            search=search,
+            status=status,
+            development_type=development_type,
+            start_date_from=start_date_from,
+            start_date_to=start_date_to,
+            buyer_person_id=buyer_person_id,
+            without_diary_today=without_diary_today,
+            actor_user_id=ctx.user_id,
+            page=page,
+            page_size=page_size,
+        )
+    except ConstructionDomainError as exc:
+        raise _http_error(exc=exc) from exc
     return ConstructionProjectListResponse(
         items=[
             ConstructionProjectResponse.model_validate(item).model_copy(

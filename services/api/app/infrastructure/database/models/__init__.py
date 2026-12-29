@@ -28,6 +28,7 @@ from app.infrastructure.database.models.event import DeadLetterEvent, OutboxEven
 
 
 from app.infrastructure.database.models.project_document import ConstructionProjectDocument
+from app.infrastructure.database.models.project_responsible import ConstructionProjectResponsible
 from app.infrastructure.database.models.unit_delivery_audit import ConstructionUnitDeliveryAudit
 
 
@@ -35,6 +36,7 @@ from app.infrastructure.database.models.unit_sale_value_audit import Constructio
 
 
 __all__ = [
+    "ConstructionProjectResponsible",
     "ConstructionUnitSaleValueAudit",
     "ConstructionUnitDeliveryAudit",
     "ConstructionProjectDocument",

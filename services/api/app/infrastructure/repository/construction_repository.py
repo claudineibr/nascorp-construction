@@ -44,6 +44,7 @@ from app.infrastructure.database.models import (
     ConstructionProcurementRequest,
     ConstructionProject,
     ConstructionProjectDocument,
+    ConstructionProjectResponsible,
     ConstructionProjectServiceTemplate,
     ConstructionSchedulePhase,
     ConstructionUnit,
@@ -223,6 +224,14 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         result = await self.session.execute(statement)
         return result.scalars().first()
 
+    async def list_active_responsibles(self, *, company_id, project_id):
+        return list(await self.session.scalars(select(ConstructionProjectResponsible).where(
+            ConstructionProjectResponsible.company_id == company_id,
+            ConstructionProjectResponsible.project_id == project_id,
+            ConstructionProjectResponsible.removed_at.is_(None),
+            *scope_conditions(ConstructionProjectResponsible, self.scope),
+        )))
+
     async def has_project_documents(self, *, company_id, project_id):
         return await self.session.scalar(select(select(ConstructionProjectDocument.id).where(
             ConstructionProjectDocument.company_id == company_id,
@@ -276,6 +285,7 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         start_date_from: date | None = None,
         start_date_to: date | None = None,
         buyer_person_id: UUID | None = None,
+        excluded_project_ids: list[UUID] | None = None,
         page: int,
         page_size: int,
     ) -> tuple[list[ConstructionProject], int]:
@@ -283,6 +293,8 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
             ConstructionProject.company_id == company_id,
             *scope_conditions(ConstructionProject, self.scope),
         ]
+        if excluded_project_ids:
+            conditions.append(ConstructionProject.id.not_in(excluded_project_ids))
         if search:
             search_pattern = f"%{search}%"
             conditions.append(ConstructionProject.name.ilike(search_pattern) | ConstructionProject.code.ilike(search_pattern))
