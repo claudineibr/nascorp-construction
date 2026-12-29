@@ -30,7 +30,9 @@ const statusTone = {
   CANCELED: appStyles.statuscanceled,
 };
 const REASON_MIN = 15;
+let nextItemKey = 0;
 const emptyItem = () => ({
+  draftKey: `item-${++nextItemKey}`,
   service_template_id: null,
   service_template_name: null,
   description: "",
@@ -544,28 +546,23 @@ function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowA
                 )}
               </section>
             ) : <section className={styles.block}>
-              <div className={styles.blockHeader}>
-                <h4>Itens da planilha
-                <InfoTip floating label="Como preencher os itens da planilha">
-                  Cada item é um serviço contratado com quantidade e preço por
-                  unidade, separado em material e mão de obra (use 0 quando não
-                  houver).
-                  {services.restricted
-                    ? " Esta obra tem lista de serviços: escolha o serviço de cada item."
-                    : ""}
-                </InfoTip></h4>
-              </div>
               <SubcontractItemsTable
+                key={draft.id ?? "new"}
+                bridge={bridge}
+                projectId={projectId}
+                contractTotal={contractTotal}
                 items={draft.items}
                 services={services.items}
                 servicesRestricted={services.restricted}
                 disabled={readOnly}
                 onChange={patchItem}
                 onAdd={() => {
+                  const item = emptyItem();
                   setDraft((current) => ({
                     ...current,
-                    items: [...current.items, emptyItem()],
+                    items: [...current.items, item],
                   }));
+                  return item.draftKey;
                 }}
                 onRemove={removeItem}
               />
@@ -682,7 +679,7 @@ function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowA
         </p>
       )}
       {draft && !draft.id && contractEditor}
-      <div className={styles.tableWrap}>
+      <div className={`${styles.tableWrap} ${styles.contractList}`}>
         <table className={styles.table}>
           <thead>
             <tr>

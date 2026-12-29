@@ -649,6 +649,25 @@
   .table > thead {
     display: none;
   }
+}
+
+.contractList {
+  container: contract-list / inline-size;
+  min-width: 0;
+}
+
+@container contract-list (max-width: 55rem) {
+  .contractList > .table,
+  .contractList > .table > tbody,
+  .expandedRow,
+  .table .expandedCell {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .contractList > .table > thead {
+    display: none;
+  }
   .contractRow {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
