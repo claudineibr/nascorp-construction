@@ -57,6 +57,7 @@ const toProjectView = (project) => ({
   projectType: project.project_type,
   developmentType: project.development_type ?? "",
   customerPersonId: project.customer_person_id ?? null,
+  responsiblePersonIds: project.responsible_person_ids ?? [],
   fiscalWorkCode: project.fiscal_work_code ?? null,
   nfseReceivableDueDays: project.nfse_receivable_due_days ?? null,
   cnpjSpe: project.cnpj_spe ?? "",
@@ -481,6 +482,7 @@ const toProjectPayload = (projectData = {}) => ({
   project_type: projectData.projectType,
   development_type: toNullableString(projectData.developmentType),
   customer_person_id: toNullableString(projectData.customerPersonId),
+  responsible_person_ids: projectData.responsiblePersonIds,
   fiscal_work_code: toNullableString(projectData.fiscalWorkCode),
   nfse_receivable_due_days: projectData.nfseReceivableDueDays,
   cnpj_spe: toNullableString(projectData.cnpjSpe),
@@ -811,6 +813,7 @@ export async function listConstructionProjects({
   startDate = "",
   endDate = "",
   buyerPersonId = "",
+  withoutDiaryToday = false,
 } = {}) {
   const query = new URLSearchParams({
     page: String(page),
@@ -842,6 +845,10 @@ export async function listConstructionProjects({
 
   if (endDate) {
     query.set("start_date_to", endDate)
+  }
+
+  if (withoutDiaryToday) {
+    query.set("without_diary_today", "true")
   }
 
   const payload = await requestJson({

@@ -68,6 +68,7 @@ import {
   MessageSquareText,
   Home,
   ListChecks,
+  NotebookPen,
   PackageSearch,
   Paperclip,
   Pencil,
@@ -90,6 +91,8 @@ import serviceFormStyles from "./features/measurementServiceForm.module.css"
 import installmentStyles from "./features/UnitInstallmentsPanel.module.css"
 import CreatableCombobox from "./components/CreatableCombobox.jsx"
 import { PersonPicker } from "./components/PersonPicker.jsx"
+import { ProjectResponsiblesField } from "./features/projectResponsibles/ProjectResponsiblesField.jsx"
+import { diaryDateLabel, usePhasesDiary, useProjectsDiary } from "./features/useProjectDiary.js"
 import { InfoTip } from "./components/InfoTip.jsx"
 import { ProcurementDetailsDialog } from "./features/ProcurementDetailsDialog.jsx"
 import { measurementPurpose, measurementEditable, measurementCancelled, inspectionEligibleForBulk, measurementInspectionBlockers } from "./features/measurementWorkflow.js"
@@ -209,6 +212,7 @@ const defaultFilters = {
   status: "",
   startDate: "",
   endDate: "",
+  withoutDiaryToday: false,
 }
 
 // O teto e 100 porque e o `le=100` do `page_size` na rota; oferecer 200 aqui
@@ -316,6 +320,7 @@ const erpProcurementStatusLabel = {
 
 const projectDetailTabs = [
   { id: "overview", label: "Visão geral", icon: Building2 },
+  { id: "diary", label: "Diário", icon: NotebookPen },
   { id: "blocks", label: "Blocos/Torres", icon: Route },
   { id: "units", label: "Unidades", icon: Home },
   { id: "schedule", label: "Cronograma", icon: ListChecks },
@@ -435,6 +440,8 @@ const defaultProjectForm = {
   projectType: "residential_vertical",
   developmentType: "INCORPORATION",
   customerPersonId: "",
+  responsiblePersonIds: [],
+  originalResponsiblePersonIds: [],
   cnpjSpe: "",
   originalCnpjSpe: "",
   estimatedCost: "",
@@ -866,6 +873,8 @@ function toFormProject(project) {
     projectType: project.projectType ?? "residential_vertical",
     developmentType: project.developmentType ?? "",
     customerPersonId: project.customerPersonId ?? "",
+    responsiblePersonIds: project.responsiblePersonIds ?? [],
+    originalResponsiblePersonIds: project.responsiblePersonIds ?? [],
     cnpjSpe: project.cnpjSpe ?? "",
     originalCnpjSpe: project.cnpjSpe ?? "",
     estimatedCost: project.estimatedCost ?? "",
@@ -981,6 +990,12 @@ function buildUnitCreateForms(formUnit, currentUnits) {
   })
 }
 
+function changedResponsiblePersonIds({ responsiblePersonIds, originalResponsiblePersonIds }) {
+  const unchanged = responsiblePersonIds.length === originalResponsiblePersonIds.length
+    && responsiblePersonIds.every((personId) => originalResponsiblePersonIds.includes(personId))
+  return unchanged ? undefined : responsiblePersonIds
+}
+
 function toApiProject(formProject) {
   return {
     code: formProject.code,
@@ -991,6 +1006,7 @@ function toApiProject(formProject) {
     projectType: formProject.projectType,
     developmentType: formProject.developmentType,
     customerPersonId: formProject.customerPersonId,
+    responsiblePersonIds: changedResponsiblePersonIds(formProject),
     cnpjSpe: formProject.cnpjSpe,
     estimatedCost: formProject.estimatedCost,
     plannedStartDate: formProject.plannedStartDate,
@@ -1392,9 +1408,20 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const ProjectServiceInvoices = bridge.canRead?.("fiscal_documents") ? bridge.components?.ProjectServiceInvoices : null
   const ProjectAccountsPayable = bridge.canRead?.("accounts_payable") && bridge.canRead?.("construction_projects") ? bridge.components?.ProjectAccountsPayable ?? null : null
   const ProjectAccountsReceivable = bridge.canRead?.("receivable") && bridge.canRead?.("construction_projects") ? bridge.components?.ProjectAccountsReceivable ?? null : null
+  const canReadDiary = Boolean(bridge.canRead?.("construction_diary"))
+  const ProjectDiary = canReadDiary ? bridge.components?.ProjectDiary ?? null : null
+  const ProjectDiarySummary = bridge.components?.ProjectDiarySummary ?? null
   const [restoredProject, setRestoredProject] = useState(null)
   const [viewMode, setViewMode] = useState("projects")
   const [projectDetailTab, setProjectDetailTab] = useState("overview")
+  const [diaryView, setDiaryView] = useState({ revision: 0, phaseId: "", startRegister: false })
+  const openProjectDiary = useCallback(({ phaseId = "", startRegister = false } = {}) => {
+    setDiaryView((current) => ({ revision: current.revision + 1, phaseId, startRegister }))
+    setProjectDetailTab("diary")
+  }, [])
+  const refreshProjectDiary = useCallback(() => {
+    setDiaryView((current) => ({ ...current, revision: current.revision + 1, startRegister: false }))
+  }, [])
   const [activeProjectId, setActiveProjectId] = useState(null)
   const projectDetailRequest = useRef(null)
   const dismissedInitialProjectId = useRef(null)
@@ -1620,6 +1647,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         startDate: filters.startDate,
         endDate: filters.endDate,
         buyerPersonId: filters.buyerPersonId,
+        withoutDiaryToday: filters.withoutDiaryToday,
       })
       if (requestId !== projectLoadRequest.current) return
       setProjects(result.items)
@@ -1655,6 +1683,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     filters.startDate,
     filters.endDate,
     filters.buyerPersonId,
+    filters.withoutDiaryToday,
     projectPage,
     projectPageSize,
   ])
@@ -1663,6 +1692,11 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     void loadProjects()
     return () => { projectLoadRequest.current += 1 }
   }, [loadProjects])
+
+  const projectsDiary = useProjectsDiary(bridge, projects, canReadDiary && viewMode === "projects")
+  const phasesDiary = usePhasesDiary(bridge, activeProjectId,
+    canReadDiary && viewMode === "projectDetail" && projectDetailTab === "schedule"
+      && Boolean(bridge.canRead?.("construction_schedule")), diaryView.revision)
 
   useEffect(() => {
     if (!projects.length && !restoredProject) {
@@ -2106,7 +2140,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const handleFilterChange = (field, value) => {
     ++projectLoadRequest.current
     pendingBuyerNavigation.current = field === "buyerPersonId" ? value : ""
-    setFilters((currentFilters) => ({ ...currentFilters, [field]: value }))
+    setFilters((currentFilters) => {
+      const next = { ...currentFilters, [field]: value }
+      if (field === "withoutDiaryToday" && value) next.status = "active"
+      if (field === "status" && value !== "active") next.withoutDiaryToday = false
+      return next
+    })
     // Filtrar estando na pagina 5 cairia numa faixa que o novo filtro talvez
     // nem tenha.
     setProjectPage(1)
@@ -2199,6 +2238,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       if (handleProjectDetailError(error, projectId)) return
     }
 
+    refreshProjectDiary()
     setProjectDetailRevision((value) => value + 1)
     await Promise.all([
       loadProjectSummary(projectId),
@@ -2284,13 +2324,15 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       setViewMode("projectDetail")
       const requestedTab = bridge.initialProjectTab
       const canRestoreTab = canRestoreProjectTab(requestedTab, bridge, {
+        diary: ProjectDiary,
         serviceInvoices: ProjectServiceInvoices,
         purchaseOrders: ProjectPurchaseOrders,
         accountsPayable: ProjectAccountsPayable,
         accountsReceivable: ProjectAccountsReceivable,
       })
       if (canRestoreTab || !requestedTab || requestedTab === "overview") restoredInitialRoute.current = routeKey
-      setProjectDetailTab(canRestoreTab ? requestedTab : "overview")
+      if (canRestoreTab && requestedTab === "diary") openProjectDiary()
+      else setProjectDetailTab(canRestoreTab ? requestedTab : "overview")
     }).catch((error) => {
       if (!controller.signal.aborted) handleProjectDetailError(error, initialProjectId)
     })
@@ -2300,6 +2342,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     bridge,
     handleProjectDetailError,
     initialProjectId,
+    openProjectDiary,
+    ProjectDiary,
     ProjectAccountsPayable,
     ProjectAccountsReceivable,
     ProjectPurchaseOrders,
@@ -2453,6 +2497,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           },
         })
         setRestoredProject((current) => current?.id === updatedProject.id ? updatedProject : current)
+        refreshProjectDiary()
         if (contractDraft) setProjectDetailRevision((value) => value + 1)
         if (activeProjectId === updatedProject.id) await loadProjectSummary(updatedProject.id)
         bridge?.feedback?.success?.(`Obra atualizada com sucesso.${coordinateNotice}`)
@@ -4778,6 +4823,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       onDelete={bridge.canDelete?.("construction_schedule") ? handleDeleteSchedulePhase : null}
       today={today}
       measuredByPhase={measuredByPhase}
+      diary={canReadDiary ? phasesDiary : null}
+      onOpenDiary={ProjectDiary ? (phaseId) => openProjectDiary({ phaseId }) : null}
     />
   )
 
@@ -4927,6 +4974,14 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   <option value="CONTRACT_WORK">Empreitada</option>
                 </select>
               </label>
+              {canReadDiary && <label className={styles.projectFilterCheck}>
+                <input
+                  type="checkbox"
+                  checked={filters.withoutDiaryToday}
+                  onChange={(event) => handleFilterChange("withoutDiaryToday", event.target.checked)}
+                />
+                <span>Sem registro hoje</span>
+              </label>}
             </div>
             {hasActiveFilters ? (
               <div className={styles.filtersFooter}>
@@ -4943,6 +4998,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
             content={
               <ProjectList
                 projects={projects}
+                diary={canReadDiary ? projectsDiary : null}
                 showBuyerUnits={Boolean(filters.buyerPersonId)}
                 onOpenBuyerUnit={bridge.canRead?.("construction_units")
                   ? (unitId, project) => openBuyerUnit({ unitId, personId: filters.buyerPersonId, project }) : null}
@@ -4995,7 +5051,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
 
           <section className={styles.projectTabCard}>
             <nav className={styles.projectTabList} aria-label="Abas da obra">
-              {projectDetailTabs.filter((tab) => (tab.id !== "purchaseOrders" || ProjectPurchaseOrders) && (tab.id !== "accountsPayable" || ProjectAccountsPayable) &&
+              {projectDetailTabs.filter((tab) => (tab.id !== "diary" || ProjectDiary) &&
+                (tab.id !== "purchaseOrders" || ProjectPurchaseOrders) && (tab.id !== "accountsPayable" || ProjectAccountsPayable) &&
                 (tab.id !== "accountsReceivable" || ProjectAccountsReceivable) &&
                 (tab.id !== "serviceInvoices" || ProjectServiceInvoices)).map((tab) => {
                 const Icon = tab.icon
@@ -5007,7 +5064,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                     ref={active ? revealActiveTab : undefined}
                     className={`${styles.projectTabButton} ${active ? styles.projectTabButtonActive : ""}`}
                     aria-current={active ? "page" : undefined}
-                    onClick={() => setProjectDetailTab(tab.id)}
+                    onClick={() => tab.id === "diary" ? openProjectDiary() : setProjectDetailTab(tab.id)}
                   >
                     <Icon size={16} aria-hidden="true" />
                     {tab.label}
@@ -5051,7 +5108,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
             <DomainCard
               title="Resumo operacional"
               subtitle="Indicadores da obra aberta com comercial, medições e suprimentos."
-              content={
+              content={<>
+                {ProjectDiarySummary && <ProjectDiarySummary
+                  key={`${companyId}-${selectedProject.id}-${diaryView.revision}`} projectId={selectedProject.id}
+                  responsiblesLabel={PROJECT_RESPONSIBLES_LABEL} onOpen={() => openProjectDiary()} onRegister={() => openProjectDiary({ startRegister: true })} />}
                 <OverviewPanel
                   selectedProject={selectedProject}
                   units={units}
@@ -5064,7 +5124,23 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   summaryError={projectSummaryError}
                   onRetrySummary={() => loadProjectSummary(selectedProject.id)}
                 />
+              </>}
+            />
+          ) : null}
+
+          {projectDetailTab === "diary" && ProjectDiary ? (
+            <DomainCard
+              title={
+                <>
+                  Diário de obra
+                  <InfoTip floating label="Sobre o diário de obra">
+                    Registro do que aconteceu na obra em cada dia. Pode indicar a etapa, mas não altera o Cronograma.
+                  </InfoTip>
+                </>
               }
+              renderContent={(renderActions) => <ProjectDiary
+                key={`${companyId}-${selectedProject.id}-${diaryView.revision}`} projectId={selectedProject.id}
+                phaseId={diaryView.phaseId} startRegister={diaryView.startRegister} renderActions={renderActions} />}
             />
           ) : null}
 
@@ -6246,7 +6322,8 @@ function DetailMetaItem({ label, value, hint = null }) {
 }
 
 function ProjectList({
-  projects, showBuyerUnits = false, onOpenBuyerUnit, loading, error, onRetry, onOpenDetails, onEdit, onDelete,
+  projects, diary = null, showBuyerUnits = false, onOpenBuyerUnit, loading, error, onRetry, onOpenDetails, onEdit,
+  onDelete,
 }) {
   if (loading) {
     return (
@@ -6289,6 +6366,7 @@ function ProjectList({
             <th role="columnheader" scope="col">Código</th>
             <th role="columnheader" scope="col">Obra</th>
             {showBuyerUnits ? <th role="columnheader" scope="col">Unidades do comprador</th> : null}
+            {diary && <th role="columnheader" scope="col">Diário</th>}
             <th role="columnheader" scope="col">Status</th>
             <th role="columnheader" scope="col" className={styles.recordActions}>Ações</th>
           </tr>
@@ -6297,6 +6375,7 @@ function ProjectList({
           {projects.map((project) => {
             const situation = projectSituation(project)
             const projectStatusClass = projectSituationClass(situation)
+            const responsibleNames = diary?.rows?.get(project.id)?.responsible_names ?? []
             return (
               <tr role="row" key={project.id}>
                 <td role="cell" data-label="Código">{project.code}</td>
@@ -6328,6 +6407,12 @@ function ProjectList({
                     </div>
                   </td>
                 ) : null}
+                {diary && <td role="cell" data-label="Diário">
+                  {diaryDateLabel(diary, project.id, "Sem registro")}
+                  {responsibleNames.length > 0 && <div className={styles.rowSecondaryText}>
+                    Responsáveis: {responsibleNames.join(", ")}
+                  </div>}
+                </td>}
                 <td role="cell" data-label="Status">
                   <span className={`${styles.statusPill} ${projectStatusClass}`}>
                     {projectSituationLabel[situation] ?? situation}
@@ -8670,7 +8755,9 @@ function UnitsList({
   )
 }
 
-function ScheduleList({ phases, loading, error, onRetry, onEdit, onDelete, today, measuredByPhase }) {
+function ScheduleList({
+  phases, loading, error, onRetry, onEdit, onDelete, today, measuredByPhase, diary = null, onOpenDiary = null,
+}) {
   if (loading) {
     return (
       <div className={styles.recordList} aria-busy="true">
@@ -8717,6 +8804,7 @@ function ScheduleList({ phases, loading, error, onRetry, onEdit, onDelete, today
             {measuredByPhase && <th role="columnheader" scope="col">Prazo</th>}
             <th role="columnheader" scope="col">Progresso</th>
             {measuredByPhase && <th role="columnheader" scope="col">Medido (% do valor)</th>}
+            {diary && <th role="columnheader" scope="col">Diário</th>}
             {(onEdit || onDelete) && <th role="columnheader" scope="col" className={styles.recordActions}>Ações</th>}
           </tr>
         </thead>
@@ -8726,6 +8814,8 @@ function ScheduleList({ phases, loading, error, onRetry, onEdit, onDelete, today
             const valuePercent = measured && Number(measured.contracted) > 0
               ? (100 * Number(measured.accumulated) / Number(measured.contracted)).toLocaleString("pt-BR", { maximumFractionDigits: 2 })
               : null
+            const diaryDate = diary && diaryDateLabel(diary, phase.id, "—")
+            const openDiaryLabel = `Abrir registros do diário na etapa ${phase.name}`
             return <tr role="row" key={phase.id}>
               <td role="cell" data-label="Ordem">{phase.sequenceOrder}</td>
               <td role="cell" className={styles.recordTitle}>{phase.name}</td>
@@ -8739,6 +8829,12 @@ function ScheduleList({ phases, loading, error, onRetry, onEdit, onDelete, today
               {measuredByPhase && <td role="cell" data-label="Prazo">{phaseDeadline(phase, today)}</td>}
               <td role="cell" data-label="Progresso">{Number(phase.progressPercent ?? 0)}%</td>
               {measuredByPhase && <td role="cell" data-label="Medido (% do valor)">{valuePercent === null ? "—" : `${valuePercent}%`}</td>}
+              {diary && <td role="cell" data-label="Diário">
+                {onOpenDiary && diary.rows?.get(phase.id)?.last_entry_date
+                  ? <button type="button" className={styles.diaryLink} title={openDiaryLabel}
+                    aria-label={`${diaryDate}. ${openDiaryLabel}`} onClick={() => onOpenDiary(phase.id)}>{diaryDate}</button>
+                  : diaryDate}
+              </td>}
               {(onEdit || onDelete) && <td role="cell" className={styles.recordActions}>
                 <RowActionsMenu
                   actions={[
@@ -9627,6 +9723,8 @@ const QUALIFICATION_WARNINGS = {
   rejected: "Este fornecedor foi REPROVADO na qualificacao. Confirme com o responsavel antes de seguir.",
 }
 
+const PROJECT_RESPONSIBLES_LABEL = "Engenheiros responsáveis"
+
 const PROJECT_FIELD_HELP = {
   code: [
     "Digite um código curto que ainda não seja usado por outra obra da empresa.",
@@ -9652,6 +9750,11 @@ const PROJECT_FIELD_HELP = {
     "Selecione a pessoa ou empresa que contratou a execução da obra.",
     "A Incorporadora Horizonte contratou a construção. Selecione a Incorporadora Horizonte.",
     "Registra quem contratou a obra. Se a própria SPE fez a contratação, selecione a SPE aqui.",
+  ],
+  responsibles: [
+    "Quem estiver aqui pode lançar o diário desta obra. Se ninguém for informado, lança quem tem a obra liberada em Acesso por Registro.",
+    "Se Ana e Bruno acompanham a obra, adicione os dois.",
+    "Mostra quem responde pela obra na Visão geral e limita quem lança o diário. Compras, contas a pagar e medições não mudam.",
   ],
   autoNfseReceivable: [
     "Ative para gerar uma parcela em aberto para novas NFS-e emitidas e identificadas nesta obra.",
@@ -9871,6 +9974,16 @@ function ProjectModal({
                   knownPeople={people}
                   error={personLookupError}
                   emptyLabel="Buscar cliente pelo nome"
+                  disabled={loading}
+                />
+              </div>
+              <div className={styles.spanTwoColumns}>
+                <ProjectResponsiblesField
+                  projectId={projectId}
+                  value={projectForm.responsiblePersonIds}
+                  onChange={(value) => onChange("responsiblePersonIds", value)}
+                  label={PROJECT_RESPONSIBLES_LABEL}
+                  labelHelp={help("responsibles", PROJECT_RESPONSIBLES_LABEL)}
                   disabled={loading}
                 />
               </div>
