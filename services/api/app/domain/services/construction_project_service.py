@@ -2966,6 +2966,12 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             )
         for measurement in measurements:
             amount = measurement.net_amount if measurement.net_amount is not None else measurement.measured_amount
+            already_paid = (
+                measurement.status == ConstructionMeasurementStatus.PAID
+                and measurement.external_accounts_payable_id == payable_document_id
+                and measurement.external_accounts_payable_shared
+            )
+            eligible = measurement.status == ConstructionMeasurementStatus.APPROVED or already_paid
             if contract is not None:
                 belongs = (
                     (getattr(measurement, "global_contract_id", None) in (None, contract.id)
@@ -2974,7 +2980,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                     else measurement.subcontract_id == contract.id
                 )
                 if (
-                    measurement.status != ConstructionMeasurementStatus.APPROVED
+                    not eligible
                     or not belongs
                     or getattr(measurement, "reversal_pending", False)
                     or (global_contract and amount is not None and amount > Decimal("0"))
@@ -2984,7 +2990,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                         error_code="CONSTRUCTION_MEASUREMENT_SHARED_NOT_IN_CONTRACT",
                     )
             elif (
-                measurement.status != ConstructionMeasurementStatus.APPROVED
+                not eligible
                 or self._measurement_contract_id(measurement) is not None
                 or (amount is not None and amount > Decimal("0"))
             ):
@@ -3040,7 +3046,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             await contracts.register_global_payable(company_id, contract.id, payable_document_id, payload, user_id)
         elif contract is not None:
             await self._assert_contract_payable_total(
-                company_id=company_id, payable_document_id=payable_document_id, payload=payload, measurements=measurements
+                company_id=company_id, payable_document_id=payable_document_id, payload=payload,
+                measurements=measurements, contracts=contracts, contract=contract, user_id=user_id,
             )
         linked = 0
         for measurement in measurements:
@@ -3080,7 +3087,9 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_MEASUREMENT_SHARED_MIXED_CONTRACTS",
             )
 
-    async def _assert_contract_payable_total(self, *, company_id, payable_document_id, payload, measurements) -> None:
+    async def _assert_contract_payable_total(
+        self, *, company_id, payable_document_id, payload, measurements, contracts=None, contract=None, user_id=None
+    ) -> None:
         new_ids = {measurement.id for measurement in measurements}
         already_linked = await self.repository.shared_payable_net_total(
             company_id=company_id, payable_document_id=payable_document_id, exclude_measurement_ids=list(new_ids)
@@ -3093,7 +3102,15 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             Decimal("0"),
         )
         document_net = Decimal(str(payload.get("net_amount") or payload.get("total_amount") or "0"))
-        if abs(covered - document_net) > Decimal("0.01"):
+        new_bulletin = (
+            covered != document_net and not already_linked and getattr(contract, "pricing_mode", None) == "ITEMIZED"
+            and all(row.external_accounts_payable_id is None for row in measurements)
+        )
+        if new_bulletin and await contracts.reconcile_rounding(
+            contract, measurements, document_net, payable_document_id, user_id
+        ):
+            return
+        if new_bulletin or abs(covered - document_net) > Decimal("0.01"):
             _logger.info(
                 f"[construction] shared_payable: contract_total_mismatch payable_document_id={payable_document_id} "
                 f"covered={covered} document_net={document_net}"

@@ -89,6 +89,13 @@ async def test_one_dnf_covers_several_zero_value_orders() -> None:
         measurement_ids=[orders[0].id],
     )
     assert again == 0
+    assert orders[0].status == ConstructionMeasurementStatus.PAID
+    with pytest.raises(ConstructionInvalidValueError):
+        await service.link_shared_payable(
+            company_id=company_id, project_id=project.id, payable_document_id=uuid4(),
+            measurement_ids=[orders[0].id],
+        )
+    assert orders[0].external_accounts_payable_id == title_id
 
 
 @pytest.mark.asyncio

@@ -52,6 +52,7 @@ export function ContractPayablesSection({ bridge, projectId, contract, canUpdate
             code: contract.code,
             supplierPersonId: contract.supplier_person_id,
             pricingMode: contract.pricing_mode,
+            itemCount: contract.items?.length ?? 0,
             remainingAmount: contract.remaining_amount,
           }}
           onClose={() => setLinking(false)}

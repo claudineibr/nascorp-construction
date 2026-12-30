@@ -255,6 +255,45 @@ async def test_competence_outside_contract_validity_is_rejected_on_save():
 
 
 @pytest.mark.asyncio
+async def test_paid_bulletin_rounds_posted_consumptions_once_and_rejects_wrong_cent():
+    engine = await create_reachable_engine_or_skip()
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    company_id, document = uuid4(), uuid4()
+    try:
+        async with factory() as session:
+            service, project, supplier, contract = await setup(session, company_id)
+            rows = []
+            for n in range(6):
+                row = await measurement(session, service, company_id, project, supplier, contract, "0.333", f"M{n}")
+                row.measured_amount = row.gross_amount = row.net_amount = Decimal("1.67")
+                await service.consume(row)
+                row.status = "approved"
+                rows.append(row)
+            await session.commit()
+            payload = dict(accounts_payable_document_id=str(document), accounts_payable_status="PAID",
+                           person_id=str(supplier), total_amount="10.01")
+            service.projects.erp_client.check_shared_payable.return_value = payload
+            args = dict(company_id=company_id, project_id=project.id, payable_document_id=document,
+                        measurement_ids=[r.id for r in rows], subcontract_id=contract["id"])
+            with pytest.raises(ConstructionDomainError) as mismatch:
+                await service.projects.link_shared_payable(**args)
+            assert mismatch.value.error_code == "CONSTRUCTION_MEASUREMENT_SHARED_TOTAL_MISMATCH"
+            assert all(not r.external_accounts_payable_id and r.gross_amount == Decimal("1.67") for r in rows)
+            payload["total_amount"] = "9.99"
+            assert await service.projects.link_shared_payable(**args) == 6
+            assert await service.projects.link_shared_payable(**args) == 0
+            pairs = await service.repository.posted_lines(company_id, contract["id"], args["measurement_ids"])
+            assert len(pairs) == 6
+            assert sum(u.quantity for _, u in pairs) == Decimal("1.998")
+            assert sum(r.net_amount for r in rows) == sum(i.amount for i, _ in pairs) == Decimal("9.99")
+            assert all(i.amount == u.material_amount + u.labor_amount for i, u in pairs)
+            assert sum("rounding" in i.contract_snapshot for i, _ in pairs) == 3
+    finally:
+        await cleanup(factory, company_id)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_contract_dnf_covers_approved_contract_measurements_when_totals_match():
     engine = await create_reachable_engine_or_skip()
     factory = async_sessionmaker(engine, expire_on_commit=False)

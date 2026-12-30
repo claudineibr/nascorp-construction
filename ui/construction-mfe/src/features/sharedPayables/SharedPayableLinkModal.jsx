@@ -128,8 +128,11 @@ export function SharedPayableLinkModal({ bridge, projectId, initialPayable = nul
   const selectedTotal = [...selected].reduce((sum, id) => sum + (netById.get(id) ?? 0), 0)
   const coveredBefore = Number(chosen?.coveredAmount ?? 0)
   const chosenNet = Number(chosen?.netAmount ?? chosen?.totalAmount ?? 0)
-  const totalMismatch = Boolean(contract && !globalContract && chosen) &&
-    Math.round((selectedTotal + coveredBefore) * 100) !== Math.round(chosenNet * 100)
+  const differenceCents = Math.abs(Math.round((selectedTotal + coveredBefore) * 100) - Math.round(chosenNet * 100))
+  const totalMismatch = Boolean(contract && !globalContract && chosen) && differenceCents !== 0
+  const checkRounding = totalMismatch && contract.pricingMode === "ITEMIZED" && !creating &&
+    !chosen.coveredCount && !coveredBefore && selectedTotal > 0 && chosenNet > 0 &&
+    2 * differenceCents <= selected.size * contract.itemCount
   const overBalance = Boolean(globalContract && chosen && !chosen.coveredCount) &&
     Math.round(Number(chosen.totalAmount ?? 0) * 100) > Math.round(Number(contract.remainingAmount ?? 0) * 100)
   const selectionBlocker = !selected.size
@@ -137,7 +140,7 @@ export function SharedPayableLinkModal({ bridge, projectId, initialPayable = nul
     : tooMany ? `Marque no máximo ${SHARED_PAYABLE_BATCH_LIMIT} OS por vez` : ""
   const blockReason = !creating && !chosen
     ? "Escolha o título"
-    : selectionBlocker || (!creating && totalMismatch
+    : selectionBlocker || (!creating && totalMismatch && !checkRounding
           ? "A soma dos líquidos das OS precisa ser igual ao líquido do título"
           : !creating && overBalance
             ? "O título passa do saldo do contrato global"
@@ -339,9 +342,10 @@ export function SharedPayableLinkModal({ bridge, projectId, initialPayable = nul
                 disabled={saving}
               />
               {contract && !globalContract && !creating ? (
-                <p className={totalMismatch ? styles.error : styles.notice} role="status">
+                <p className={totalMismatch && !checkRounding ? styles.error : styles.notice} role="status">
                   Soma dos líquidos marcados: {money(selectedTotal + coveredBefore)} · Líquido do título: {money(chosenNet)}
                   {chosenNet !== Number(chosen.totalAmount ?? 0) ? ` (valor ${money(chosen.totalAmount)} menos tributos retidos)` : ""}
+                  {checkRounding && ` · Diferença de ${money(differenceCents / 100)}. O vínculo só será feito se os preços completos explicarem a diferença.`}
                 </p>
               ) : null}
               {globalContract && !creating ? (
@@ -370,7 +374,7 @@ export function SharedPayableLinkModal({ bridge, projectId, initialPayable = nul
             >
               {creating ? "Continuar para lançamento" : saving
                 ? "Vinculando..."
-                : `Vincular ${selected.size} OS${chosen ? ` ao título ${chosen.documentNumber ?? ""}` : ""}`}
+                : checkRounding ? "Conferir e vincular" : `Vincular ${selected.size} OS${chosen ? ` ao título ${chosen.documentNumber ?? ""}` : ""}`}
             </button>
           </div>
         </div>

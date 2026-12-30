@@ -123,6 +123,23 @@ class SubcontractRepository:
             ConstructionMeasurementItem.company_id == company_id, ConstructionMeasurementItem.measurement_id == measurement_id,
             *scope_conditions(ConstructionMeasurementItem, self.scope)).order_by(ConstructionMeasurementItem.id))).all()
 
+    async def posted_lines(self, company_id, contract_id, measurement_ids):
+        line, usage = ConstructionMeasurementItem, ConstructionSubcontractConsumption
+        item = ConstructionSubcontractItem
+        rows = await self.session.execute(
+            select(line, usage)
+            .join(usage, usage.measurement_item_id == line.id)
+            .join(item, item.id == usage.contract_item_id)
+            .where(
+                line.company_id == company_id, usage.company_id == company_id, item.company_id == company_id,
+                item.contract_id == contract_id, line.measurement_id.in_(measurement_ids),
+                usage.measurement_id == line.measurement_id, usage.contract_item_id == line.subcontract_item_id,
+                usage.status == "POSTED", *scope_conditions(line, self.scope),
+            )
+            .order_by(line.id).with_for_update(of=(line, usage))
+        )
+        return rows.all()
+
     async def consumptions(self, company_id, measurement_id, active_only=True):
         conditions = [ConstructionSubcontractConsumption.company_id == company_id,
             ConstructionSubcontractConsumption.measurement_id == measurement_id,

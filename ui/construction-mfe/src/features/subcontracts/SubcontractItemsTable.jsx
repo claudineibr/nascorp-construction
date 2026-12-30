@@ -4,7 +4,7 @@ import { InfoTip } from "../../components/InfoTip";
 import { getProjectBudget, listConstructionServiceTemplates, listConstructionUnitsOfMeasure, getConstructionProductUnit } from "../../services/constructionApi";
 import appStyles from "../../App.module.css";
 import { money } from "../sharedPayables/SharedPayableLinkModal";
-import { currencyNumber, formatCurrencyInput } from "../../utils/currencyInput";
+import { formatSheetPrice, itemTotal, quantityDecimal, readSheetPrice, unitPrice } from "./sheetPrices";
 import styles from "./SubcontractItemsTable.module.css";
 import panelStyles from "./SubcontractsPanel.module.css";
 
@@ -14,20 +14,26 @@ export const quantityLabel = (value) =>
 const sheetQuantity = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 8 });
 export const formatSheetQuantity = (value) => sheetQuantity.format(value);
 
-export const quantityDecimal = (value) => {
-  const text = String(value ?? "").trim();
-  if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{0,8})?$/.test(text)) return "";
-  const [integer, fraction = ""] = text.replaceAll(".", "").split(",");
-  const decimals = fraction.replace(/0+$/, "");
-  return integer.replace(/^0+(?=\d)/, "") + (decimals ? `.${decimals}` : "");
-};
-
 export const isPiece = (unit) => /^(un|und|unid|unidade|pç|pc)\.?$/i.test(unit?.trim());
 
-const unitPrice = (item) =>
-  currencyNumber(item.material_unit_price) + currencyNumber(item.labor_unit_price);
-
-export const itemTotal = (item) => Number(quantityDecimal(item.quantity)) * unitPrice(item);
+function PriceInput({ label, value, disabled, onChange }) {
+  const explicit = useRef(false);
+  return (
+    <input aria-label={label} required type="text" inputMode="decimal" value={value} disabled={disabled}
+      onFocus={() => { explicit.current = value.split(",")[1]?.length > 2; }}
+      onChange={({ target, nativeEvent: { data, inputType } }) => {
+        const next = readSheetPrice(target.value, value, { explicit: explicit.current, data, inputType });
+        if (!target.value || /^\d+$/.test(target.value)) explicit.current = false;
+        else if (data === "," || data === "." || inputType === "insertFromPaste") explicit.current = true;
+        onChange(next);
+      }}
+      onBlur={() => {
+        const formatted = formatSheetPrice(quantityDecimal(value) || 0);
+        if (value !== formatted) onChange(formatted);
+      }}
+    />
+  );
+}
 
 const priceFields = [
   ["material_unit_price", "Material / un.", "Material por unidade", "Preço do material para uma unidade do serviço. Informe zero quando não houver material."],
@@ -233,7 +239,7 @@ export function SubcontractItemsTable({
                       <td data-label="Qtd. medida">
                         {formatSheetQuantity(item.consumed_quantity || 0)} {item.unit_of_measure}
                       </td>
-                      <td data-label="Preço unitário">{money(unitPrice(item))}</td>
+                      <td data-label="Preço unitário">R$ {formatSheetPrice(unitPrice(item))}</td>
                       <td data-label="Total do item">{validQuantity ? money(itemTotal(item)) : "—"}</td>
                       <td data-label="Saldo a medir">
                         <strong>{validQuantity ? money(remaining * unitPrice(item)) : "—"}</strong>
@@ -487,9 +493,8 @@ function ItemFields({ items, phases, budget, loadUnits, bridge, row, services, s
             <span>{title}* <InfoTip insideLabel floating label={`Sobre ${key === "material_unit_price" ? "o material" : "a mão de obra"} por unidade`}>{tip}</InfoTip></span>
             <span className={styles.price}>
               <span aria-hidden="true">R$</span>
-              <input aria-label={`${label} do item ${index + 1}, em reais`} required
-                type="text" inputMode="decimal" value={item[key]} disabled={disabled}
-                onChange={(e) => onChange(index, { [key]: formatCurrencyInput(e.target.value) || "0,00", confirm_zero_price: false })} />
+              <PriceInput label={`${label} do item ${index + 1}, em reais`} value={item[key]} disabled={disabled}
+                onChange={(next) => onChange(index, { [key]: next, confirm_zero_price: false })} />
             </span>
           </label>
         ))}

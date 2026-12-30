@@ -12,7 +12,8 @@ import { Dialog, DirectBillsSection } from "./DirectBillsSection";
 import { ContractPayablesSection } from "./ContractPayablesSection";
 import { SharedPayablesCardTitle, SharedPayablesSection } from "../sharedPayables/SharedPayablesSection";
 import { GlobalOrdersSection } from "./GlobalOrdersSection";
-import { SubcontractItemsTable, formatSheetQuantity, itemTotal, quantityDecimal } from "./SubcontractItemsTable";
+import { SubcontractItemsTable, formatSheetQuantity } from "./SubcontractItemsTable";
+import { formatSheetPrice, quantityDecimal, sheetTotal } from "./sheetPrices";
 import { currencyDecimal, currencyFromNumber, currencyNumber, formatCurrencyInput } from "../../utils/currencyInput";
 import appStyles from "../../App.module.css";
 import styles from "./SubcontractsPanel.module.css";
@@ -66,8 +67,8 @@ const toDraft = (contract) => ({
     ...item,
     confirm_zero_price: !Number(item.material_unit_price) && !Number(item.labor_unit_price),
     quantity: formatSheetQuantity(item.quantity),
-    material_unit_price: currencyFromNumber(item.material_unit_price),
-    labor_unit_price: currencyFromNumber(item.labor_unit_price),
+    material_unit_price: formatSheetPrice(item.material_unit_price),
+    labor_unit_price: formatSheetPrice(item.labor_unit_price),
   })),
 });
 
@@ -107,8 +108,7 @@ const sheetPayload = (draft) => {
         "material_unit_price",
         "labor_unit_price",
       ].filter((key) => item[key] != null).map((key) => [key,
-        key.endsWith("_unit_price") ? currencyDecimal(item[key])
-          : key === "quantity" ? quantityDecimal(item[key]) : item[key],
+        key.endsWith("_unit_price") || key === "quantity" ? quantityDecimal(item[key]) : item[key],
       ]),
     ));
   return body;
@@ -368,9 +368,7 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
   const totalMode = globalMode || measuredMode;
   const contractTotal = totalMode
     ? currencyNumber(draft?.global_amount ?? "")
-    : (draft?.items ?? [])
-      .filter((item) => item.active !== false)
-      .reduce((sum, item) => sum + itemTotal(item), 0);
+    : sheetTotal(draft?.items ?? []);
   const approved = !totalMode && !dirty && draft?.id
     ? measurements.filter((row) => row.projectId === projectId && row.subcontractId === draft.id &&
       ["approved", "paid"].includes(row.status))

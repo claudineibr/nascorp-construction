@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID, uuid4
 
 from app.domain.exceptions import ConstructionDomainError, ConstructionNotFoundError
+from app.domain.services.measurement_rounding import allocate_bulletin
 from app.infrastructure.database.models.subcontract import ConstructionSubcontract, ConstructionSubcontractItem, ConstructionSubcontractVersion, ConstructionSubcontractConsumption, ConstructionSubcontractDirectBill, ConstructionSubcontractDeduction, ConstructionSubcontractPayable
 from app.infrastructure.repository.subcontract_repository import SubcontractRepository
 
@@ -535,6 +536,59 @@ class SubcontractService:
                 measurement_id=measurement.id, measurement_item_id=line.id, approval_cycle=measurement.approval_cycle,
                 quantity=line.quantity, material_amount=money(line.quantity * Decimal(snapshot["material_unit_price"])),
                 labor_amount=money(line.quantity * Decimal(snapshot["labor_unit_price"]))))
+
+    async def reconcile_rounding(self, contract, measurements, total, document_id, user_id):
+        if any(
+            row.retentions_amount or row.escrow_amount or row.direct_billing_amount
+            or row.gross_amount != row.net_amount or row.measured_amount != row.net_amount
+            for row in measurements
+        ):
+            return False
+        selected = {row.id: row for row in measurements}
+        rows = await self.repository.posted_lines(contract.company_id, contract.id, list(selected))
+        lines, before, after = {}, {}, {}
+        for item, usage in rows:
+            measurement = selected[item.measurement_id]
+            snapshot = item.contract_snapshot or {}
+            if (
+                usage.version_id != measurement.subcontract_version_id or usage.quantity != item.quantity
+                or usage.approval_cycle != measurement.approval_cycle or item.id in lines
+                or str(item.subcontract_item_id) != snapshot.get("id")
+                or not all(snapshot.get(k) is not None for k in ("material_unit_price", "labor_unit_price"))
+            ):
+                return False
+            material = Decimal(snapshot["material_unit_price"])
+            labor = Decimal(snapshot["labor_unit_price"])
+            if item.amount != money(item.quantity * (material + labor)):
+                return False
+            lines[item.id] = (measurement.schedule_phase_id, item.subcontract_item_id, item.quantity, material, labor)
+            before[measurement.id] = before.get(measurement.id, 0) + item.amount
+        if any(before.get(row.id) != row.gross_amount for row in measurements):
+            return False
+        try:
+            split = allocate_bulletin(lines, total)
+        except ValueError:
+            return False
+        for item, usage in rows:
+            after[item.measurement_id] = after.get(item.measurement_id, 0) + sum(split[item.id])
+        if any(value <= 0 for value in after.values()):
+            return False
+        at = datetime.now(UTC).isoformat()
+        for item, usage in rows:
+            material, labor = split[item.id]
+            if (material, labor) == (usage.material_amount, usage.labor_amount) and item.amount == material + labor:
+                continue
+            event = dict(document=str(document_id), actor=str(user_id) if user_id else None, at=at,
+                         original=str(item.amount), delta=str(material + labor - item.amount),
+                         material=str(usage.material_amount), labor=str(usage.labor_amount))
+            item.contract_snapshot = {**item.contract_snapshot, "rounding": event}
+            item.amount = material + labor
+            usage.material_amount, usage.labor_amount = material, labor
+        for row in measurements:
+            row.gross_amount = row.net_amount = row.measured_amount = after[row.id]
+        _logger.info(f"[subcontract] rounding: company={contract.company_id} contract={contract.id} "
+                     f"document={document_id} before={sum(before.values())} after={total} lines={len(lines)}")
+        return True
 
     async def reverse_consumption(self, measurement, actor_user_id=None):
         if not measurement.subcontract_id:
