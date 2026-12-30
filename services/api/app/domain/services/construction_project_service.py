@@ -2655,15 +2655,15 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
 
     async def _measurement_open_for_payable_link(self, *, company_id: UUID, measurement_id: UUID) -> ConstructionMeasurement:
         measurement = await self.get_measurement(company_id=company_id, measurement_id=measurement_id)
-        if measurement.status != ConstructionMeasurementStatus.APPROVED:
-            raise ConstructionInvalidValueError(
-                message="Só medição aprovada pode ser vinculada a um título do ERP.",
-                error_code="CONSTRUCTION_MEASUREMENT_LINK_REQUIRES_APPROVAL",
-            )
         if measurement.external_accounts_payable_id is not None:
             raise ConstructionInvalidValueError(
                 message="A medição já está vinculada a um título do ERP.",
                 error_code="CONSTRUCTION_MEASUREMENT_ALREADY_LINKED",
+            )
+        if measurement.status != ConstructionMeasurementStatus.APPROVED:
+            raise ConstructionInvalidValueError(
+                message="Só medição aprovada pode ser vinculada a um título do ERP.",
+                error_code="CONSTRUCTION_MEASUREMENT_LINK_REQUIRES_APPROVAL",
             )
         if getattr(measurement, "reversal_pending", False):
             raise ConstructionInvalidValueError(
@@ -3122,6 +3122,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 )
 
         if "schedule_phase_id" in updates:
+            if measurement.subcontract_id and updates["schedule_phase_id"] != measurement.schedule_phase_id:
+                lines = await SubcontractService(self).repository.measurement_items(company_id, measurement.id)
+                if any((line.contract_snapshot or {}).get("schedule_phase_id") not in (None, str(updates["schedule_phase_id"])) for line in lines):
+                    raise ConstructionInvalidValueError(message="A etapa deve corresponder aos itens contratados. Confira a ficha antes de trocar.")
             schedule_phase = await self._get_schedule_phase(company_id=company_id, phase_id=updates["schedule_phase_id"])
             if schedule_phase.project_id != measurement.project_id:
                 raise ConstructionInvalidValueError(
@@ -6677,6 +6681,9 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
 
     async def delete_schedule_phase(self, *, company_id: UUID, phase_id: UUID) -> None:
         phase = await self._get_schedule_phase(company_id=company_id, phase_id=phase_id)
+        from app.infrastructure.repository.subcontract_repository import SubcontractRepository
+        if await SubcontractRepository(self.repository.session).phase_in_use(company_id, phase_id):
+            raise ConstructionInvalidValueError(message="Esta etapa está vinculada a uma planilha de empreitada.")
         await self.repository.delete(phase)
         await self.repository.commit()
 
@@ -6903,6 +6910,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         accounts_payable_status = payload.get("accounts_payable_status")
         if accounts_payable_status is not None:
             measurement.external_accounts_payable_status = str(accounts_payable_status)
+            if accounts_payable_status == "PAID" and measurement.status == ConstructionMeasurementStatus.APPROVED:
+                measurement.status = ConstructionMeasurementStatus.PAID
 
     @staticmethod
     def _build_sale_payment_sources(

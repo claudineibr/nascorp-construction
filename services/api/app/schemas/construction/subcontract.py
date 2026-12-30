@@ -7,6 +7,10 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class SubcontractItemRequest(BaseModel):
+    schedule_phase_id: UUID | None = None
+    budget_id: UUID | None = None
+    budget_line_id: UUID | None = None
+    confirm_zero_price: bool = False
     id: UUID | None = None
     product_id: UUID | None = None
     service_template_id: UUID | None = None

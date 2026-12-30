@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 from app.core.context import ConstructionContext
 from app.core.security import require_permission
@@ -44,32 +44,32 @@ async def contract_detail(contract_id: UUID, version_id: UUID | None = None, uni
 
 
 @router.post("/projects/{project_id}/subcontracts")
-async def create_contract(project_id: UUID, request: SubcontractRequest,
+async def create_contract(project_id: UUID, request: SubcontractRequest, authorization: str = Header(...),
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.CREATE)),
     service: SubcontractService = Depends(get_subcontracts)):
     try:
-        return await service.save(ctx.company_id, project_id, request, ctx.user_id)
+        return await service.save(ctx.company_id, project_id, request, ctx.user_id, authorization=authorization)
     except ConstructionDomainError as exc:
         raise error(exc) from exc
 
 
 @router.put("/subcontracts/{contract_id}")
-async def update_contract(contract_id: UUID, request: SubcontractRequest,
+async def update_contract(contract_id: UUID, request: SubcontractRequest, authorization: str = Header(...),
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.UPDATE)),
     service: SubcontractService = Depends(get_subcontracts)):
     try:
         row = await service.get(ctx.company_id, contract_id)
-        return await service.save(ctx.company_id, row.project_id, request, ctx.user_id, contract_id)
+        return await service.save(ctx.company_id, row.project_id, request, ctx.user_id, contract_id, authorization=authorization)
     except ConstructionDomainError as exc:
         raise error(exc) from exc
 
 
 @router.post("/subcontracts/{contract_id}/release")
-async def release_contract(contract_id: UUID,
+async def release_contract(contract_id: UUID, authorization: str = Header(...),
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.UPDATE)),
     service: SubcontractService = Depends(get_subcontracts)):
     try:
-        return await service.release(ctx.company_id, contract_id, ctx.user_id)
+        return await service.release(ctx.company_id, contract_id, ctx.user_id, authorization=authorization)
     except ConstructionDomainError as exc:
         raise error(exc) from exc
 

@@ -22,6 +22,39 @@ from app.schemas.construction.project import ConstructionProjectCoordinates
 logger = logging.getLogger(__name__)
 
 class ErpConstructionClient:
+    async def active_budget_lines(self, company_id, project_id, budget_id, authorization):
+        headers = {"Authorization": authorization, "X-Company-ID": str(company_id)}
+        try:
+            async with httpx.AsyncClient(base_url=settings.erp_api_url, timeout=14) as client:
+                response = await client.get(f"/v1/construction-budgets/projects/{project_id}",
+                    params={"version_id": str(budget_id)}, headers=headers)
+                response.raise_for_status()
+                payload = response.json()
+                version = payload["version"]
+                if version["status"] != "active" or version["id"] != str(budget_id) or version["project_id"] != str(project_id):
+                    raise ConstructionInvalidValueError(message="O orçamento mudou. Reabra a planilha e confira os vínculos.")
+                return {line["id"]: line for line in version["data"]["lines"]}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise ConstructionInvalidValueError(message="Não foi possível validar o orçamento vigente da obra. Confira o acesso e atualize a planilha.") from exc
+
+    async def unit_of_measure_codes(self, company_id, authorization):
+        headers = {"Authorization": authorization, "X-Company-ID": str(company_id)}
+        codes = set()
+        try:
+            async with httpx.AsyncClient(base_url=settings.erp_api_url, timeout=10) as client:
+                page = 1
+                while True:
+                    response = await client.get("/v1/unit-of-measure", headers=headers,
+                        params={"page": page, "page_size": 200, "scope": "all"})
+                    response.raise_for_status()
+                    result = response.json()
+                    codes.update(unit["code"] for unit in result["items"])
+                    if page >= result["total_pages"]:
+                        return codes
+                    page += 1
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise ConstructionInvalidValueError(message="Não foi possível consultar as unidades de medida do ERP. Confira o acesso e tente novamente.") from exc
+
     EVENT_ENDPOINTS = {
         ConstructionEventType.PROJECT_CREATED: "/v1/internal/construction/events/project-created",
         ConstructionEventType.UNIT_CREATED: "/v1/internal/construction/events/unit-created",

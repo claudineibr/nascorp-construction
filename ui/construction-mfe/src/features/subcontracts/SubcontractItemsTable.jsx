@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Search, Trash2 } from "lucide-react";
 import { InfoTip } from "../../components/InfoTip";
-import { listConstructionServiceTemplates } from "../../services/constructionApi";
+import { getProjectBudget, listConstructionServiceTemplates, listConstructionUnitsOfMeasure, getConstructionProductUnit } from "../../services/constructionApi";
 import appStyles from "../../App.module.css";
 import { money } from "../sharedPayables/SharedPayableLinkModal";
 import { currencyNumber, formatCurrencyInput } from "../../utils/currencyInput";
@@ -61,7 +61,7 @@ function sheetRow(item, index, services, restricted, disabled) {
   const decimal = quantityDecimal(item.quantity);
   const quantity = Number(decimal);
   const validQuantity = quantity > 0 && quantity >= consumed;
-  const incomplete = !disabled && (!validQuantity || !item.description || !item.unit_of_measure ||
+  const incomplete = !disabled && ((!measured && !item.confirm_zero_price && unitPrice(item) === 0) || !validQuantity || !item.description || !item.unit_of_measure ||
     (restricted && !measured && !item.service_template_id));
   return {
     key, index, item, serviceName, measured, decimal, quantity, consumed,
@@ -72,6 +72,7 @@ function sheetRow(item, index, services, restricted, disabled) {
 export function SubcontractItemsTable({
   bridge,
   projectId,
+  phases = [],
   contractTotal,
   approved = [],
   items,
@@ -96,6 +97,26 @@ export function SubcontractItemsTable({
   const term = searchable(search.trim());
   const visible = rows.filter(({ key, item, serviceName, incomplete }) =>
     !term || incomplete || key === openKey || searchable(`${item.description} ${serviceName}`).includes(term));
+  const [budget, setBudget] = useState(null);
+  useEffect(() => {
+    if (!bridge?.canRead?.("construction_budget") || !bridge?.canRead?.("construction_schedule")) return;
+    let active = true;
+    getProjectBudget(bridge, projectId)
+      .then((value) => { if (active) setBudget(value); })
+      .catch(() => { if (active) setBudget({ error: true }); });
+    return () => { active = false; };
+  }, [bridge, projectId]);
+  const unitRequest = useRef(null);
+  const loadUnits = useCallback(() => {
+    if (unitRequest.current?.bridge !== bridge) {
+      const request = listConstructionUnitsOfMeasure({ bridge });
+      unitRequest.current = { bridge, request };
+      request.catch(() => {
+        if (unitRequest.current?.request === request) unitRequest.current = null;
+      });
+    }
+    return unitRequest.current.request;
+  }, [bridge]);
   const fetchServices = useCallback(async ({ search }) => {
     if (!search) return services;
     const result = await listConstructionServiceTemplates({ bridge, projectId, search });
@@ -232,7 +253,7 @@ export function SubcontractItemsTable({
                           <fieldset id={editorId} className={styles.item} aria-label={`Item ${index + 1}`}
                             ref={key === openKey ? activeEditor : null}
                             onFocus={() => setOpenKey(key)}>
-                            <ItemFields row={row} services={services} servicesRestricted={servicesRestricted}
+                            <ItemFields items={items} phases={phases} budget={budget} loadUnits={loadUnits} bridge={bridge} row={row} services={services} servicesRestricted={servicesRestricted}
                               Picker={bridge?.components?.EntitySearchCombobox} fetchServices={fetchServices}
                               disabled={disabled} onChange={onChange} onRemove={onRemove} />
                           </fieldset>
@@ -250,13 +271,146 @@ export function SubcontractItemsTable({
   );
 }
 
-function ItemFields({ row, services, servicesRestricted, Picker, fetchServices, disabled, onChange, onRemove }) {
+const unitKey = (value) => (value || "").trim().toUpperCase().replaceAll("²", "2").replaceAll("³", "3");
+const unitLabel = (unit) => unit.code;
+const unitOption = (unit) => `${unit.code} · ${unit.description}`;
+const normalizeSearch = (value) => unitKey(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+function UnitField({ loadUnits, bridge, Picker, row, productId, disabled, onChange }) {
+  const { item, index, measured } = row;
+  const label = `Unidade do item ${index + 1}`;
+  const code = item.unit_of_measure;
+  const locked = disabled || measured;
+  const [catalog, setCatalog] = useState(null);
+  const [suggestion, setSuggestion] = useState(null);
+  const change = useRef(null);
+  useLayoutEffect(() => {
+    change.current = (unit) => {
+      if (!code && !item.unitCleared) onChange(index, { unit_of_measure: unit.code });
+    };
+  }, [code, item.unitCleared, onChange, index]);
+  useEffect(() => {
+    if (locked) return;
+    let active = true;
+    loadUnits()
+      .then((units) => { if (active) setCatalog(units); })
+      .catch(() => { if (active) setCatalog([]); });
+    return () => { active = false; };
+  }, [loadUnits, locked]);
+  useEffect(() => {
+    if (!productId || locked || !catalog?.length) return;
+    let active = true;
+    getConstructionProductUnit({ bridge, productId }).then((value) => {
+      if (!active) return;
+      const unit = catalog.find((entry) => unitKey(entry.code) === unitKey(value));
+      setSuggestion({ productId, code: unit?.code });
+      if (unit) change.current(unit);
+    }).catch(() => { if (active) setSuggestion({ productId, failed: true }); });
+    return () => { active = false; };
+  }, [bridge, catalog, locked, productId]);
+  const fetchUnits = useCallback(async ({ search }) =>
+    catalog.filter((unit) => normalizeSearch(unitOption(unit)).includes(normalizeSearch(search))), [catalog]);
+  const select = (unit) => onChange(index, { unit_of_measure: unit?.code || "", unitCleared: !unit });
+  const suggested = productId && suggestion?.productId === productId ? suggestion : null;
+  return (
+    <div className={styles.field}>
+      <span>Unidade*</span>
+      {locked ? (
+        <input aria-label={label} value={code} disabled title={measured ? "Item já medido: a unidade não pode mudar." : undefined} />
+      ) : !catalog?.length ? (
+        <input aria-label={label} disabled value={code || (catalog ? "Indisponível" : "Carregando…")} />
+      ) : Picker ? (
+        <Picker ariaLabel={label} value={code ? { code } : null} fetcher={fetchUnits}
+          renderLabel={unitLabel} renderOption={unitOption} onChange={select}
+          placeholder="Buscar unidade" loadOnOpen selectOnEnter preventSubmitOnEnter />
+      ) : (
+        <select aria-label={label} required value={code} onChange={(event) => select({ code: event.target.value })}>
+          <option value="">Selecione</option>
+          {code && !catalog.some((unit) => unit.code === code) && <option value={code}>{code}</option>}
+          {catalog.map((unit) => <option key={unit.id} value={unit.code}>{unitOption(unit)}</option>)}
+        </select>
+      )}
+      {!locked && catalog?.length === 0 && <small>Confira o acesso às unidades do ERP.</small>}
+      {suggested?.failed && <small>Não foi possível consultar a unidade do produto.</small>}
+      {suggested?.code && code && unitKey(suggested.code) !== unitKey(code) &&
+        <small role="status">O produto usa {suggested.code}. Confira a unidade contratada.</small>}
+    </div>
+  );
+}
+
+const budgetName = (line) => [line.element, sheetLabel(line.label)].filter(Boolean).join(" ");
+
+function BudgetFields({ items, phases, budget, loadUnits, row, Picker, disabled, onChange }) {
+  const { item, index, measured } = row;
+  const locked = disabled || measured;
+  const phaseId = item.schedule_phase_id || item.posted_phase_id;
+  const phase = phases.find((entry) => entry.id === phaseId);
+  const current = budget?.id && item.budget_id === budget.id
+    ? budget.lines.find((line) => line.id === item.budget_line_id) : null;
+  const fetchLines = useCallback(async ({ search }) => budget.lines.filter((line) =>
+    normalizeSearch(budgetName(line)).includes(normalizeSearch(search))), [budget]);
+  const [units, setUnits] = useState([]);
+  useEffect(() => {
+    if (locked || !budget?.lines) return;
+    let active = true;
+    loadUnits().then((values) => { if (active) setUnits(values); }).catch(() => {});
+    return () => { active = false; };
+  }, [budget, locked, loadUnits]);
+  if (locked) return <small>{phase ? `Etapa ${phase.sequenceOrder} · ${sheetLabel(phase.name)}` : "Sem etapa vinculada"}
+    {item.posted_phase_id && !item.schedule_phase_id ? " · pelas medições aprovadas" : ""}
+    {current && ` · ${budgetName(current)}`}</small>;
+  if (!phases.length) return <small>Sem etapas disponíveis. Confira o cronograma e seu acesso.</small>;
+  const previousQuantity = current ? items.reduce((sum, other) => {
+    if (other === item || other.active === false || other.budget_line_id !== current.id || other.budget_id !== budget.id) return sum;
+    return sum + Number(quantityDecimal(other.quantity) || 0);
+  }, 0) : 0;
+  const choose = (line) => {
+    const unit = line && units.find((entry) => unitKey(entry.code) === unitKey(line.unit));
+    const suggested = current ? formatSheetQuantity(current.quantity) : "1";
+    onChange(index, line ? {
+      budget_id: budget.id, budget_line_id: line.id, schedule_phase_id: line.phase_id,
+      description: budgetName(line).slice(0, 500),
+      unit_of_measure: unit?.code || "", unitCleared: !unit,
+      ...(!item.id && item.quantity === suggested ? { quantity: formatSheetQuantity(line.quantity) } : {}),
+    } : { budget_id: null, budget_line_id: null });
+  };
+  return <div className={styles.budgetFields}>
+    {budget?.lines && Picker && <div className={styles.field}>
+      <span>Serviço do orçamento vigente</span>
+      <Picker disabled={!units.length} ariaLabel={`Serviço orçado do item ${index + 1}`} fetcher={fetchLines} value={current || null}
+        onChange={choose} renderLabel={budgetName} renderOption={budgetName}
+        placeholder="Buscar por código ou descrição" loadOnOpen wrapSelectedLabel preventSubmitOnEnter selectOnEnter />
+      {current && <small>Orçado · {formatSheetQuantity(current.quantity)} {current.unit}. Confira a quantidade contratada.</small>}
+      {current && previousQuantity + Number(quantityDecimal(item.quantity)) > Number(current.quantity) &&
+        <small role="status" className={styles.warning}>A quantidade ultrapassa a previsão deste serviço. Confira as outras linhas.</small>}
+      {current && itemTotal(item) > Number(current.total) && <small role="status" className={styles.warning}>
+        Contratado acima da verba de {money(current.total)}. Confira os preços.
+      </small>}
+      {item.budget_line_id && !current && <small role="alert">Orçamento substituído. Escolha o serviço vigente.</small>}
+    </div>}
+    <label className={styles.field}>
+      <span>Etapa do cronograma*</span>
+      <select aria-label={`Etapa do item ${index + 1}`} required value={phaseId || ""} disabled={Boolean(current)}
+        onChange={(event) => onChange(index, { schedule_phase_id: event.target.value || null, budget_id: null, budget_line_id: null })}>
+        <option value="">Escolha a etapa</option>
+        {phases.filter((p) => p.status !== "cancelled").map((p) =>
+          <option key={p.id} value={p.id}>{p.sequenceOrder} · {sheetLabel(p.name)}</option>)}
+      </select>
+      {budget?.error && <small>Orçamento indisponível. Confira o acesso antes de vincular.</small>}
+      {phaseId && budget?.lines && !current && <small>Sem vínculo com serviço orçado. O custo ficará apenas na etapa.</small>}
+    </label>
+  </div>;
+}
+
+function ItemFields({ items, phases, budget, loadUnits, bridge, row, services, servicesRestricted, Picker, fetchServices, disabled, onChange, onRemove }) {
   const { item, index, serviceName, measured, decimal, quantity, consumed, validQuantity } = row;
   const placeholder = servicesRestricted ? "Escolha o serviço" : "Sem serviço do catálogo";
   const chooseService = (service) => {
     const followsService = !item.description.trim() || item.description === item.service_template_name;
     onChange(index, {
       service_template_id: service?.id ?? null,
+      serviceProductId: service?.productId,
+      unitCleared: false,
       service_template_name: service?.name ?? (followsService ? item.description : null),
       ...(service && followsService ? { description: service.name } : {}),
     });
@@ -264,9 +418,11 @@ function ItemFields({ row, services, servicesRestricted, Picker, fetchServices, 
   const serviceLabelText = `Serviço do item ${index + 1}`;
   return (
     <>
+      <BudgetFields items={items} phases={phases} budget={budget} loadUnits={loadUnits} row={row} Picker={Picker}
+        disabled={disabled} onChange={onChange} />
       <div className={styles.identity}>
         <div className={styles.field}>
-          <span>{servicesRestricted ? "Serviço da obra*" : "Serviço"}</span>
+          <span>{servicesRestricted ? "Serviço da obra (FVS)*" : "Serviço da obra (FVS)"}</span>
           {Picker ? (
             <div ref={(node) => {
               node?.querySelector("input")?.setCustomValidity(servicesRestricted && !item.service_template_id
@@ -308,13 +464,8 @@ function ItemFields({ row, services, servicesRestricted, Picker, fetchServices, 
         </button>}
       </div>
       <div className={styles.figures}>
-        <label className={styles.field}>
-          <span>Unidade*</span>
-          <input aria-label={`Unidade do item ${index + 1}`} required maxLength={20}
-            value={item.unit_of_measure} disabled={disabled || measured}
-            title={measured ? "Item já medido: a unidade não pode mudar." : undefined}
-            onChange={(e) => onChange(index, { unit_of_measure: e.target.value })} />
-        </label>
+        <UnitField loadUnits={loadUnits} bridge={bridge} Picker={Picker} row={row} disabled={disabled || Boolean(item.budget_line_id && item.unit_of_measure)} onChange={onChange}
+          productId={item.serviceProductId ?? services.find((service) => service.id === item.service_template_id)?.productId} />
         <label className={styles.field}>
           <span>Qtd. contratada* <InfoTip insideLabel floating label="Sobre a quantidade contratada">
             Quantidade total do serviço na unidade informada. As medições aprovadas consomem esse saldo.
@@ -338,11 +489,16 @@ function ItemFields({ row, services, servicesRestricted, Picker, fetchServices, 
               <span aria-hidden="true">R$</span>
               <input aria-label={`${label} do item ${index + 1}, em reais`} required
                 type="text" inputMode="decimal" value={item[key]} disabled={disabled}
-                onChange={(e) => onChange(index, { [key]: formatCurrencyInput(e.target.value) || "0,00" })} />
+                onChange={(e) => onChange(index, { [key]: formatCurrencyInput(e.target.value) || "0,00", confirm_zero_price: false })} />
             </span>
           </label>
         ))}
       </div>
+      {!measured && !disabled && !unitPrice(item) && <label>
+        <input type="checkbox" required checked={Boolean(item.confirm_zero_price)}
+          onChange={(event) => onChange(index, { confirm_zero_price: event.target.checked })} />
+        Serviço sem cobrança separada. Marque apenas se o preço estiver incluído em outro item.
+      </label>}
     </>
   );
 }

@@ -9,6 +9,22 @@ class SubcontractRepository:
     def __init__(self, session, scope=None):
         self.session, self.scope = session, scope
 
+    async def phase_in_use(self, company_id, phase_id):
+        item = ConstructionSubcontractItem
+        return await self.session.scalar(select(item.id).where(item.company_id == company_id,
+            item.schedule_phase_id == phase_id).limit(1))
+
+    async def posted_phases(self, company_id, project_id, contract_id):
+        m, c = ConstructionMeasurement, ConstructionSubcontractConsumption
+        result = await self.session.execute(select(c.contract_item_id, m.schedule_phase_id)
+            .join(m, m.id == c.measurement_id).where(c.company_id == company_id, c.status == "POSTED",
+                m.company_id == company_id, m.project_id == project_id, m.subcontract_id == contract_id,
+                m.deleted_at.is_(None), m.status.in_(("approved", "paid"))).distinct())
+        phases = {}
+        for item_id, phase_id in result:
+            phases[item_id] = phase_id if item_id not in phases else None
+        return phases
+
     async def lock_code(self, company_id, project_id, code):
         await self.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
             {"key": f"subcontract:{company_id}:{project_id}:{code.casefold()}"})

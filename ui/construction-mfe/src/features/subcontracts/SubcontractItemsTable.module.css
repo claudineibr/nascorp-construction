@@ -199,6 +199,20 @@
   border: 0;
 }
 
+.budgetFields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 0.65rem 1rem;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media (max-width: 700px) {
+  .budgetFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .identity,
 .figures {
   display: grid;
@@ -211,7 +225,7 @@
 }
 
 .figures {
-  grid-template-columns: 4.5rem repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(9rem, 1.2fr) repeat(3, minmax(0, 1fr));
 }
 
 .field {

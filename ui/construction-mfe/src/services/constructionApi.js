@@ -635,6 +635,41 @@ export async function fetchCashRegisterOptions({ bridge, search, preferred = fal
   })
 }
 
+function erpLookup(bridge, path) {
+  return requestJson({
+    bridge, path,
+    baseUrl: bridge?.erpApiBaseUrl || import.meta.env.VITE_ERP_API_URL || DEFAULT_ERP_API_URL,
+  })
+}
+
+export async function getProjectBudget(bridge, projectId) {
+  const path = `/v1/construction-budgets/projects/${projectId}`
+  const details = await erpLookup(bridge, path)
+  const active = details.versions_summary?.active
+  if (!active) return null
+  const { version } = await erpLookup(bridge, `${path}?version_id=${active.id}`)
+  if (version?.status !== "active") throw new Error("Atualize o orçamento vigente.")
+  return { id: version.id, lines: version.data.lines.filter((line) => line.phase_id) }
+}
+
+export function getProjectBudgetControl(bridge, projectId) {
+  return erpLookup(bridge, `/v1/construction-budgets/projects/${projectId}/control`)
+}
+
+export async function listConstructionUnitsOfMeasure({ bridge }) {
+  const units = []
+  for (let page = 1; ; page++) {
+    const result = await erpLookup(bridge, `/v1/unit-of-measure?scope=all&page_size=200&page=${page}`)
+    units.push(...result.items)
+    if (page >= result.total_pages) return units
+  }
+}
+
+export async function getConstructionProductUnit({ bridge, productId }) {
+  const product = await erpLookup(bridge, `/v1/product/${productId}`)
+  return product.unit_of_measure?.code
+}
+
 export async function searchConstructionProducts({ bridge, search }) {
   const query = new URLSearchParams({ active: "true", nature: "MATERIAL", page: "1", page_size: "30" })
   if (String(search ?? "").trim()) query.set("search", String(search).trim())

@@ -53,8 +53,13 @@ class ConstructionSubcontractItem(SubcontractRecord, Base):
         UniqueConstraint("contract_id", "sequence_number", name="uq_subcontract_item_sequence"),
         CheckConstraint("quantity > 0 AND consumed_quantity >= 0 AND consumed_quantity <= quantity", name="ck_subcontract_quantity"),
         CheckConstraint("material_unit_price >= 0 AND labor_unit_price >= 0", name="ck_subcontract_prices"),
+        Index("ix_subcontract_item_phase", "schedule_phase_id"),
+        CheckConstraint("(budget_id IS NULL AND budget_line_id IS NULL) OR (budget_id IS NOT NULL AND budget_line_id IS NOT NULL AND schedule_phase_id IS NOT NULL)", name="ck_subcontract_budget_pair"),
         {"schema": CONSTRUCTION_SCHEMA},
     )
+    schedule_phase_id: Mapped[UUID | None] = mapped_column(ForeignKey(f"{CONSTRUCTION_SCHEMA}.construction_schedule_phases.id", name="fk_subcontract_item_phase"))
+    budget_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    budget_line_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     contract_id: Mapped[UUID] = mapped_column(ForeignKey(f"{CONSTRUCTION_SCHEMA}.construction_subcontracts.id"), index=True)
     sequence_number: Mapped[int] = mapped_column(Integer)
     product_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
