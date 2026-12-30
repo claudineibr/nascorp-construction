@@ -2222,6 +2222,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const reloadProjectDetail = async () => {
     if (!selectedProject) return
 
+    refreshProjectDiary()
     projectDetailRequest.current?.abort()
     const controller = new AbortController()
     projectDetailRequest.current = controller
@@ -2238,7 +2239,6 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       if (handleProjectDetailError(error, projectId)) return
     }
 
-    refreshProjectDiary()
     setProjectDetailRevision((value) => value + 1)
     await Promise.all([
       loadProjectSummary(projectId),

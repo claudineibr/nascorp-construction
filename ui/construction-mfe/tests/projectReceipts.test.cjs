@@ -21,6 +21,8 @@ const context = {
   UnitBankSlipDialogFrame: ({ children }) => children,
   InfoTip: () => null,
   PersonPicker: () => null,
+  ProjectResponsiblesField: () => null,
+  PROJECT_RESPONSIBLES_LABEL: "Engenheiros responsáveis",
   TerminationTermsEditor: () => null,
   ContractTemplateField: () => React.createElement("label", { className: "field" }, "Template de contrato", React.createElement("input")),
   RowActionsMenu: ({ actions }) => { menus.push(actions); return null },
