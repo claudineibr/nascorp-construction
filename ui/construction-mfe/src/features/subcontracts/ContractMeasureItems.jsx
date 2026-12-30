@@ -79,7 +79,7 @@ export function ContractMeasureItems({
   const sortedUnits = [...units].sort((a, b) => a.code.localeCompare(b.code, "pt-BR", { numeric: true }));
   const unitIndex = sortedUnits.findIndex((unit) => unit.id === measurement.unitId);
   const rows = (contract?.items ?? [])
-    .filter((item) => item.active !== false)
+    .filter((item) => item.active !== false && (!item.schedule_phase_id || item.schedule_phase_id === measurement.schedulePhaseId))
     .map((item) => {
       const serviceName =
         item.service_template_name ?? serviceNames[item.service_template_id] ?? null;
@@ -88,7 +88,7 @@ export function ContractMeasureItems({
       const already = inMeasurement[item.id] ?? 0;
       const available = Math.max(0, number(item.remaining_quantity) - already);
       const quantity = number(quantities[item.id]);
-      const matches = Number(item.description.match(/^\s*(\d+)\.[0-9]/)?.[1]) === phase?.sequenceOrder;
+      const matches = Boolean(item.schedule_phase_id) || Number(item.description.match(/^\s*(\d+)\.[0-9]/)?.[1]) === phase?.sequenceOrder;
       const totalQuantity = number(item.quantity);
       const piece = isPiece(item.unit_of_measure);
       const scale = piece && Number.isInteger(totalQuantity) ? 1 : 1e8;
@@ -160,13 +160,13 @@ export function ContractMeasureItems({
         {matching.length > 0 ? <>
           <label>
             <input type="checkbox" checked={!showAll} onChange={() => setShowAll(!showAll)} />
-            Só itens com prefixo {phase.sequenceOrder}. ({matching.length})
+            Itens da etapa {phase.sequenceOrder} e sugestões pelo prefixo ({matching.length})
           </label>
           {unitIndex >= 0 && <button type="button" className={appStyles.secondaryButton}
             disabled={saving || !suggested.length} onClick={applySuggestions}>
             Usar sugestões da etapa ({suggested.length})
           </button>}
-        </> : <span className={guide.warning}>Sem correspondência pela numeração da etapa. Confira os itens da planilha.</span>}
+        </> : <span className={guide.warning}>{rows.length ? "Sem correspondência pelo prefixo. Confira a etapa dos itens antigos." : "Não há itens contratados para esta etapa."}</span>}
       </div>
       {rows.length > 8 && (
         <label className={styles.searchField}>

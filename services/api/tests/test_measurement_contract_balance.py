@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.domain.exceptions import ConstructionDomainError
+from app.domain.services.construction_project_service import ConstructionProjectService
 from app.domain.services.subcontract_service import SubcontractService
 
 
@@ -30,3 +31,19 @@ async def test_new_measurement_requires_active_remaining_quantity(quantities, al
         with pytest.raises(ConstructionDomainError, match="não possui saldo disponível para nova medição"):
             await service.ensure_measurement_balance(contract)
     service.repository.items.assert_awaited_once_with(contract.company_id, contract.id)
+
+
+def test_phase_must_match_contract_except_for_legacy_items():
+    measurement = SimpleNamespace(schedule_phase_id=uuid4())
+    item = {"description": "Pintura"}
+    SubcontractService.check_phase(measurement, item)
+    SubcontractService.check_phase(measurement, dict(item, schedule_phase_id=str(measurement.schedule_phase_id)))
+    with pytest.raises(ConstructionDomainError, match="etapa contratada"):
+        SubcontractService.check_phase(measurement, dict(item, schedule_phase_id=str(uuid4())))
+
+
+def test_linking_an_already_paid_document_updates_approved_measurement():
+    measurement = SimpleNamespace(status="approved")
+    ConstructionProjectService._apply_accounts_payable_snapshot_from_payload(
+        measurement=measurement, payload={"accounts_payable_status": "PAID"})
+    assert measurement.status == "paid"

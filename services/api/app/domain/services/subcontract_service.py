@@ -79,6 +79,7 @@ class SubcontractService:
                 raise ConstructionNotFoundError(resource_name="a unidade da obra")
             usage = await self.repository.unit_consumption(company_id, contract_id, row.project_id, unit_id)
         items = await self.repository.items(company_id, contract_id)
+        posted = await self.repository.posted_phases(company_id, row.project_id, contract_id)
         names = await self.repository.service_template_names(company_id,
             list({item.service_template_id for item in items if item.service_template_id}))
         if version_id is not None:
@@ -94,6 +95,8 @@ class SubcontractService:
         paid = await self.repository.global_paid_totals(company_id, [row.id]) if row.pricing_mode == "GLOBAL" else {}
         measured = await self.repository.measured_totals(company_id, [row.id]) if row.pricing_mode == "MEASURED" else {}
         return {**self.header(row), "items": [{"id": item.id, "sequence_number": item.sequence_number,
+            "schedule_phase_id": item.schedule_phase_id, "budget_id": item.budget_id,
+            "budget_line_id": item.budget_line_id, "posted_phase_id": posted.get(item.id),
             "product_id": item.product_id, "service_template_id": item.service_template_id,
             "service_template_name": names.get(item.service_template_id),
             "description": item.description, "unit_of_measure": item.unit_of_measure,
@@ -107,7 +110,7 @@ class SubcontractService:
             **(self.amounts(row, {}, paid) if row.pricing_mode == "GLOBAL" else {}),
             **(self.measured_amounts(row, measured) if row.pricing_mode == "MEASURED" else {})}
 
-    async def save(self, company_id, project_id, request, actor_user_id, contract_id=None):
+    async def save(self, company_id, project_id, request, actor_user_id, contract_id=None, *, authorization=None):
         await self.projects.get_project(company_id=company_id, project_id=project_id)
         await self.session.commit()
         client = self.projects.erp_client
@@ -122,6 +125,16 @@ class SubcontractService:
             products = await client.validate_procurement_products(company_id=company_id, user_id=actor_user_id, product_ids=product_ids)
             if {str(product.get("id")) for product in products} != {str(value) for value in product_ids}:
                 self.fail("Os produtos do contrato precisam pertencer à empresa.")
+        unit_codes = await client.unit_of_measure_codes(company_id, authorization) if authorization and request.items else None
+        preserved = set()
+        if contract_id and any(data.budget_id for data in request.items):
+            await self.get(company_id, contract_id)
+            preserved = {item.id for item in await self.repository.items(company_id, contract_id) if item.consumed_quantity}
+            await self.session.commit()
+        budgets = {data.budget_id for data in request.items if data.budget_id and data.id not in preserved}
+        if len(budgets) > 1:
+            self.fail("Use a mesma versão vigente do orçamento para os novos vínculos.")
+        budget_lines = await client.active_budget_lines(company_id, project_id, next(iter(budgets)), authorization) if budgets else {}
         await self.validate_services(company_id, project_id, request.items)
         await self.repository.lock_code(company_id, project_id, request.code.strip())
         duplicate = await self.repository.by_code(company_id, project_id, request.code.strip())
@@ -158,15 +171,42 @@ class SubcontractService:
             await self.session.flush()
         current = await self.repository.items(company_id, row.id, True)
         by_id = {item.id: item for item in current}
+        ids = [item.id for item in request.items if item.id]
+        if any(item.consumed_quantity and item.id not in ids for item in current):
+            self.fail("Não é possível remover um item já medido.")
         if any(item.id and item.id not in by_id for item in request.items):
             self.fail("Um item informado não pertence a este contrato.")
         if any(item.consumed_quantity > 0 for item in current) and row.supplier_person_id != request.supplier_person_id:
             self.fail("O fornecedor não pode mudar depois de consumir saldo do contrato.")
+        phases = {phase.id: phase.status for phase in await self.projects.repository.list_schedule_phases(
+            company_id=company_id, project_id=project_id)} if request.items else {}
         supplied_ids = {item.id for item in request.items if item.id}
         for item in current:
             item.active = item.id in supplied_ids
         for sequence, data in enumerate(request.items, 1):
             item = by_id.get(data.id)
+            linked = (data.schedule_phase_id, data.budget_id, data.budget_line_id)
+            previous = (item.schedule_phase_id, item.budget_id, item.budget_line_id) if item else None
+            if item and item.consumed_quantity and previous != linked:
+                self.fail(f"Item {sequence}: preserve a etapa e o orçamento do serviço já medido.")
+            if data.schedule_phase_id and data.schedule_phase_id not in phases:
+                self.fail(f"Item {sequence}: escolha uma etapa desta obra.")
+            if not data.material_unit_price and not data.labor_unit_price and not data.confirm_zero_price and (
+                not item or item.material_unit_price or item.labor_unit_price
+            ):
+                self.fail(f"Item {sequence}: informe o preço ou confirme que o serviço não tem cobrança separada.")
+            if not item or not item.consumed_quantity:
+                if phases and (not data.schedule_phase_id or phases[data.schedule_phase_id] == "cancelled"):
+                    self.fail(f"Item {sequence}: selecione uma etapa válida do cronograma.")
+                if data.budget_id or data.budget_line_id:
+                    line = budget_lines.get(str(data.budget_line_id))
+                    if data.budget_id not in budgets or not line or not data.schedule_phase_id or line.get("phase_id") != str(data.schedule_phase_id):
+                        self.fail(f"Item {sequence}: o serviço orçado não pertence à etapa escolhida.")
+                    if self.unit_key(line["unit"]) != self.unit_key(data.unit_of_measure):
+                        self.fail(f"Item {sequence}: use a unidade do orçamento ({line['unit']}).")
+            if unit_codes is not None and (item is None or item.unit_of_measure != data.unit_of_measure):
+                if data.unit_of_measure not in unit_codes:
+                    self.fail(f"Item {sequence}: selecione uma unidade de medida cadastrada no ERP.")
             if item is None:
                 item = ConstructionSubcontractItem(id=uuid4(), company_id=company_id, contract_id=row.id,
                     sequence_number=max([value.sequence_number for value in current], default=0) + sequence,
@@ -177,7 +217,7 @@ class SubcontractService:
             if item.consumed_quantity and (item.unit_of_measure != data.unit_of_measure
                     or item.service_template_id != data.service_template_id):
                 self.fail("Serviço e unidade de item já medido precisam ser preservados.")
-            for field in ("product_id", "service_template_id", "description", "unit_of_measure", "quantity", "material_unit_price", "labor_unit_price"):
+            for field in ("schedule_phase_id", "budget_id", "budget_line_id", "product_id", "service_template_id", "description", "unit_of_measure", "quantity", "material_unit_price", "labor_unit_price"):
                 setattr(item, field, getattr(data, field))
             if not item.description.strip() or not item.unit_of_measure.strip():
                 self.fail("Descrição e unidade do item são obrigatórias.")
@@ -191,6 +231,10 @@ class SubcontractService:
             self.fail("Código e título do contrato são obrigatórios.")
         await self.session.commit()
         return await self.detail(company_id, row.id)
+
+    @staticmethod
+    def unit_key(value):
+        return value.strip().upper().replace("²", "2").replace("³", "3")
 
     async def validate_services(self, company_id, project_id, items):
         service_ids = list(dict.fromkeys(item.service_template_id for item in items if item.service_template_id))
@@ -211,7 +255,7 @@ class SubcontractService:
                     project_id, service_id)
                 self.fail(f"O serviço {template.name} não está na lista de serviços da obra.")
 
-    async def release(self, company_id, contract_id, actor_user_id):
+    async def release(self, company_id, contract_id, actor_user_id, authorization=None):
         row = await self.get(company_id, contract_id, True)
         if row.status != "DRAFT":
             self.fail("Somente uma planilha em preparação pode ser liberada.")
@@ -224,11 +268,20 @@ class SubcontractService:
         elif not active or sum((Decimal(item["quantity"]) * (Decimal(item["material_unit_price"]) +
             Decimal(item["labor_unit_price"])) for item in active), Decimal("0")) <= 0:
             self.fail("A planilha precisa conter itens ativos com valor positivo.")
+        if active:
+            linked = {item["budget_id"] for item in active if item["budget_id"] and not Decimal(item["consumed_quantity"])}
+            if linked:
+                await self.projects.erp_client.active_budget_lines(company_id, row.project_id, next(iter(linked)), authorization)
+            phases = {phase.id: phase.status for phase in await self.projects.repository.list_schedule_phases(
+                company_id=company_id, project_id=row.project_id)}
+            for item in active:
+                if phases and not Decimal(item["consumed_quantity"]) and phases.get(item["schedule_phase_id"]) in (None, "cancelled"):
+                    self.fail(f"Confira a etapa de {item['description']} antes de liberar.")
         row.released_version += 1
         row.status, row.released_by_user_id = "RELEASED", actor_user_id
         sheet = {**detail, "status": "RELEASED", "released_version": row.released_version,
-            "items": [{key: str(value) if key in {"id", "product_id", "service_template_id"} and value else value
-            for key, value in item.items()} for item in active]}
+            "items": [{key: str(value) if key in {"id", "product_id", "service_template_id", "schedule_phase_id", "budget_id", "budget_line_id"} and value else value
+            for key, value in item.items() if key != "posted_phase_id"} for item in active]}
         sheet = {key: str(value) if key in {"id", "project_id", "supplier_person_id", "valid_from", "valid_to", "escrow_due_date"} and value else value
             for key, value in sheet.items()}
         self.session.add(ConstructionSubcontractVersion(id=uuid4(), company_id=company_id,
@@ -325,12 +378,18 @@ class SubcontractService:
         snapshot = next((row for row in version.sheet["items"] if row["id"] == str(contract_item_id)), None)
         if snapshot is None:
             self.fail("O item não pertence à planilha liberada deste contrato.")
+        self.check_phase(measurement, snapshot)
         if measurement.subcontract_version_id and measurement.subcontract_version_id != version.id:
             self.fail("A medição já usa outra versão da planilha; preserve os termos ou inicie uma nova medição.")
         current = await self.repository.active_item(measurement.company_id, contract.id, contract_item_id)
         if current is None or current.consumed_quantity + quantity > min(current.quantity, Decimal(snapshot["quantity"])):
             self.fail(f"Saldo insuficiente para o item {snapshot['description']}. Confira a quantidade executada.")
         return version, snapshot
+
+    @staticmethod
+    def check_phase(measurement, snapshot):
+        if snapshot.get("schedule_phase_id") and str(measurement.schedule_phase_id) != snapshot["schedule_phase_id"]:
+            raise ConstructionDomainError(message=f"Selecione a etapa contratada para {snapshot['description']}.")
 
     async def bind_item(self, measurement, item, contract_item_id, quantity, terms=None):
         version, snapshot = terms if terms is not None else await self.contract_item(measurement, contract_item_id, quantity)
@@ -440,6 +499,7 @@ class SubcontractService:
         for line in lines:
             if line.subcontract_item_id not in by_id or not line.quantity or not line.contract_snapshot:
                 self.fail("Todos os itens da medição precisam de vínculo e quantidade contratada.")
+            self.check_phase(measurement, line.contract_snapshot)
             service_id = line.contract_snapshot.get("service_template_id")
             if str(line.service_template_id or "") != str(service_id or ""):
                 self.fail("A ficha do serviço diverge da linha contratada. Corrija os itens antes de aprovar.")

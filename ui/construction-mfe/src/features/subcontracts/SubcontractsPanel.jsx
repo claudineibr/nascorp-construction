@@ -36,7 +36,7 @@ const emptyItem = () => ({
   service_template_id: null,
   service_template_name: null,
   description: "",
-  unit_of_measure: "UN",
+  unit_of_measure: "",
   quantity: "1",
   material_unit_price: "0,00",
   labor_unit_price: "0,00",
@@ -64,6 +64,7 @@ const toDraft = (contract) => ({
   global_amount: contract.global_amount ? currencyFromNumber(contract.global_amount) : "",
   items: contract.items.map((item) => ({
     ...item,
+    confirm_zero_price: !Number(item.material_unit_price) && !Number(item.labor_unit_price),
     quantity: formatSheetQuantity(item.quantity),
     material_unit_price: currencyFromNumber(item.material_unit_price),
     labor_unit_price: currencyFromNumber(item.labor_unit_price),
@@ -96,6 +97,10 @@ const sheetPayload = (draft) => {
         "id",
         "product_id",
         "service_template_id",
+        "schedule_phase_id",
+        "budget_id",
+        "budget_line_id",
+        "confirm_zero_price",
         "description",
         "unit_of_measure",
         "quantity",
@@ -163,9 +168,10 @@ export function SubcontractsCardTitle() {
   );
 }
 
-export function SubcontractsPanel({ bridge, projectId, project, renderActions, RowActionsMenu, measurements }) {
+export function SubcontractsPanel({ phases = [], bridge, projectId, project, renderActions, RowActionsMenu, measurements }) {
   return (
     <SubcontractsWorkspace
+      phases={phases}
       key={`${bridge.companyContext?.companyId}:${projectId}:${bridge.token}`}
       bridge={bridge}
       projectId={projectId}
@@ -177,7 +183,7 @@ export function SubcontractsPanel({ bridge, projectId, project, renderActions, R
   );
 }
 
-function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowActionsMenu, measurements = [] }) {
+function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActions, RowActionsMenu, measurements = [] }) {
   const canCreate = Boolean(bridge?.canCreate?.("construction_measurements"));
   const canUpdate = Boolean(bridge?.canUpdate?.("construction_measurements"));
   const [rows, setRows] = useState([]);
@@ -288,6 +294,23 @@ function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowA
   const save = async (event) => {
     event.preventDefault();
     if (draft.id && !dirty) return;
+    const missingUnit = totalMode ? -1 : draft.items.findIndex((item) =>
+      item.active !== false && !item.unit_of_measure?.trim());
+    if (missingUnit >= 0) {
+      const message = `Item ${missingUnit + 1}: selecione uma unidade de medida do ERP.`;
+      if (bridge.feedback?.error) bridge.feedback.error(message);
+      else setError(message);
+      return;
+    }
+    if (!totalMode && phases.length) {
+      const index = draft.items.findIndex((item) => item.active !== false && !Number(item.consumed_quantity) && !item.schedule_phase_id);
+      if (index >= 0) {
+        const message = `Item ${index + 1}: escolha o serviço orçado ou a etapa do cronograma.`;
+        if (bridge.feedback?.error) bridge.feedback.error(message);
+        else setError(message);
+        return;
+      }
+    }
     const body = sheetPayload(draft);
     await execute(
       draft.id
@@ -555,6 +578,7 @@ function SubcontractsWorkspace({ bridge, projectId, project, renderActions, RowA
                 key={draft.id ?? "new"}
                 bridge={bridge}
                 projectId={projectId}
+                phases={phases}
                 contractTotal={contractTotal}
                 approved={approved}
                 items={draft.items}

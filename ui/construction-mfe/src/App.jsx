@@ -117,6 +117,7 @@ import { ProjectFilesPanel } from "./features/projectFiles/ProjectFilesPanel.jsx
 import { ScheduleStageImport } from "./features/projectDocuments/ScheduleStageImport.jsx"
 import { phaseDeadline, ProjectScheduleSummary } from "./features/projectDocuments/ProjectDocuments.jsx"
 import { ProjectContractSection } from "./features/projectDocuments/ProjectContractSection.jsx"
+import { getProjectBudgetControl } from "./services/constructionApi"
 import { SubcontractsCardTitle, SubcontractsPanel } from "./features/subcontracts/SubcontractsPanel.jsx"
 import { ContractMeasurementFields } from "./features/subcontracts/ContractMeasurementFields.jsx"
 import { UnitContractPanel } from "./features/unitContracts/UnitContractPanel.jsx"
@@ -1732,13 +1733,32 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       : projects.find((project) => project.id === activeProjectId) ?? null,
     [activeProjectId, projects, restoredProject]
   )
+  const contractWork = selectedProject?.developmentType === "CONTRACT_WORK"
+  const [budgetState, setBudgetState] = useState(null)
+  const budgetKey = [companyId, activeProjectId, projectDetailTab, projectDetailRevision].join(":")
+  const mayReadBudget = ["construction_budget", "construction_projects", "construction_schedule",
+    "construction_procurement", "construction_measurements", "purchase_orders", "accounts_payable"]
+    .every((feature) => bridge.canRead?.(feature))
+  const budgetControl = mayReadBudget && budgetState?.key === budgetKey ? budgetState.value : null
+  useEffect(() => {
+    if (!activeProjectId || !mayReadBudget || viewMode !== "projectDetail" ||
+        !(projectDetailTab === "schedule" || (contractWork && ["reports", "overview"].includes(projectDetailTab)))) return
+    let active = true
+    getProjectBudgetControl(bridge, activeProjectId).then((value) => {
+      if (active) setBudgetState({ key: budgetKey, value })
+    }).catch(() => {
+      if (active) setBudgetState({ key: budgetKey, value: { failed: true } })
+    })
+    return () => { active = false }
+  }, [activeProjectId, bridge, budgetKey, contractWork, mayReadBudget, projectDetailTab, viewMode])
+
 
   const selectedUnit = useMemo(
     () => units.find((unit) => unit.id === activeUnitId) ?? null,
     [activeUnitId, units]
   )
 
-  const unitBuyerPersonId = unitBuyerFilter.projectId === activeProjectId ? unitBuyerFilter.personId : ""
+  const unitBuyerPersonId = !contractWork && unitBuyerFilter.projectId === activeProjectId ? unitBuyerFilter.personId : ""
 
   const visibleUnits = useMemo(() => {
     if (!unitBuyerPersonId) {
@@ -1910,7 +1930,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
 
   useEffect(() => {
     if (viewMode !== "projectDetail" || !activeProjectId || !canReadMeasurements) return
-    if (measurementProject.current !== activeProjectId || ["overview", "reports", "units", "subcontracts"].includes(projectDetailTab)) {
+    if (measurementProject.current !== activeProjectId || ["overview", "reports", "units", "subcontracts", "schedule"].includes(projectDetailTab)) {
       void loadMeasurements()
     }
   }, [activeProjectId, canReadMeasurements, loadMeasurements, projectDetailTab, viewMode])
@@ -2072,7 +2092,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   }, [projectDetailTab, loadBlocks, viewMode])
 
   useEffect(() => {
-    if (viewMode !== "projectDetail" || projectDetailTab !== "schedule") {
+    if (viewMode !== "projectDetail" || !["schedule", "subcontracts"].includes(projectDetailTab)) {
       return
     }
 
@@ -4816,6 +4836,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const renderSchedule = (today, measuredByPhase) => (
     <ScheduleList
       phases={schedulePhases}
+      budgetControl={budgetControl}
+      measurements={canReadMeasurements && !measurementError && !loadingMeasurements ? measurements : []}
       loading={loadingSchedule}
       error={scheduleError}
       onRetry={loadSchedulePhases}
@@ -5107,12 +5129,13 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           {projectDetailTab === "overview" ? (
             <DomainCard
               title="Resumo operacional"
-              subtitle="Indicadores da obra aberta com comercial, medições e suprimentos."
+              subtitle={contractWork ? "Execução para o cliente, orçamento, medições e suprimentos." : "Indicadores da obra aberta com comercial, medições e suprimentos."}
               content={<>
                 {ProjectDiarySummary && <ProjectDiarySummary
                   key={`${companyId}-${selectedProject.id}-${diaryView.revision}`} projectId={selectedProject.id}
-                  responsiblesLabel={PROJECT_RESPONSIBLES_LABEL} onOpen={() => openProjectDiary()} onRegister={() => openProjectDiary({ startRegister: true })} />}
-                <OverviewPanel
+                  responsiblesLabel={PROJECT_RESPONSIBLES_LABEL} onOpen={() => openProjectDiary()}
+                  onRegister={() => openProjectDiary({ startRegister: true })} />}
+                <OverviewPanel budgetControl={budgetControl}
                   selectedProject={selectedProject}
                   units={units}
                   schedulePhases={schedulePhases}
@@ -5185,7 +5208,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
               }
               content={
                 selectedUnit ? (
-                  <UnitDetailPanel
+                  <UnitDetailPanel contractWork={contractWork}
                     onDownloadSummary={handleDownloadUnitSummary}
                     downloadingSummary={downloadingUnitSummary}
                     onBack={closeUnitDetail}
@@ -5245,7 +5268,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                         projectName={selectedProject.name} saleRevision={saleRepassRevision}
                         openHistory={bridge.initialRepassHistory && bridge.initialProjectId === selectedProject.id} />
                     )}
-                    <div className={styles.unitFilters}>
+                    {!contractWork && <div className={styles.unitFilters}>
                       <PersonPicker
                         bridge={bridge}
                         label="Comprador"
@@ -5257,8 +5280,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                           setUnitBuyerFilter({ projectId: activeProjectId, personId: personId ?? "" })
                         }
                       />
-                    </div>
-                    <UnitsList
+                    </div>}
+                    <UnitsList contractWork={contractWork}
                       units={visibleUnits}
                       emptyMessage={
                         unitBuyerPersonId
@@ -5290,7 +5313,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           {projectDetailTab === "schedule" && bridge.canRead?.("construction_schedule") ? (
             <DomainCard
               title="Cronograma"
-              subtitle={`Fases da obra em ordem, com progresso médio de ${scheduleProgress}%`}
+              subtitle={`Fases da obra em ordem, com progresso físico informado de ${scheduleProgress}%`}
               action={
                 <>
                   {bridge.canCreate?.("construction_schedule") && <>
@@ -5392,16 +5415,18 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
 
           {projectDetailTab === "subcontracts" ? <DomainCard title={<SubcontractsCardTitle />}
             subtitle="Contratos, saldo dos serviços e pagamentos da obra."
-            renderContent={(renderActions) => <SubcontractsPanel bridge={bridge}
+            renderContent={(renderActions) => <SubcontractsPanel phases={schedulePhases} bridge={bridge}
               measurements={loadingMeasurements || measurementError ? [] : measurements}
               projectId={activeProjectId} project={selectedProject} renderActions={renderActions} RowActionsMenu={RowActionsMenu} />} /> : null}
 
           {projectDetailTab === "reports" ? (
             <DomainCard
               title="Relatórios"
-              subtitle="Carteira, custos medidos, margem estimada e rastreabilidade por unidade."
+              subtitle={contractWork ? "Execução e custos das unidades do cliente." : "Carteira, custos medidos, margem estimada e rastreabilidade por unidade."}
               content={
-                <ReportsPanel
+                <ReportsPanel contractWork={contractWork} budgetControl={budgetControl}
+                  loading={loadingUnits || loadingMeasurements || loadingSchedule || (contractWork && mayReadBudget && !budgetControl)}
+                  unavailable={unitError || measurementError || scheduleError || !canReadMeasurements}
                   costAbc={bridge.canRead?.("construction_reports") && bridge.canRead?.("accounts_payable")
                     && bridge.canRead?.("construction_projects") ? <CostAbcReport key={activeProjectId}
                       bridge={bridge} projectId={activeProjectId} revision={projectDetailRevision} /> : null}
@@ -5887,6 +5912,7 @@ function SummaryMetric({ label, value, hint, help, tone = null }) {
 
 function OverviewPanel({
   selectedProject,
+  budgetControl,
   units,
   schedulePhases,
   measurements,
@@ -5899,6 +5925,7 @@ function OverviewPanel({
   if (!selectedProject) {
     return <div className={styles.empty}>Abra uma obra para visualizar os indicadores.</div>
   }
+  const contractWork = selectedProject.developmentType === "CONTRACT_WORK"
 
   const availableUnits = units.filter((unit) => unit.status === "available").length
   const reservedUnits = units.filter((unit) => unit.status === "reserved").length
@@ -5977,18 +6004,26 @@ function OverviewPanel({
             value={units.length}
             hint="total cadastrado na obra"
           />
+          {!contractWork && <>
           <SummaryMetric
             label="Vendidas"
             value={soldUnits}
             hint={units.length ? `${Math.round((soldUnits / units.length) * 100)}% da obra` : "-"}
           />
           <SummaryMetric label="Reservadas" value={reservedUnits} hint={`${availableUnits} disponível(is)`} />
+          </>}
         </div>
       </div>
 
       <div className={styles.summaryGroup}>
         <span className={styles.summaryGroupTitle}>Custo</span>
         <div className={styles.integrationGrid}>
+          {contractWork ? <>
+            <SummaryMetric label="Referência da obra" value={estimatedCost == null ? "Não informada" : formatCurrencyFromNumber(estimatedCost)} />
+            <SummaryMetric label="Custo orçado" value={budgetControl?.totals ? formatCurrencyFromNumber(budgetControl.totals.budgeted) : "Indisponível"} />
+            <SummaryMetric label={budgetControl?.partial ? "Saldo parcial" : "Saldo do orçamento"}
+              value={budgetControl?.totals ? formatCurrencyFromNumber(budgetControl.totals.balance) : "Indisponível"} />
+          </> : <>
           <SummaryMetric
             label="Custo estimado"
             value={estimatedCost == null ? "Não informado" : formatCurrencyFromNumber(estimatedCost)}
@@ -6002,6 +6037,7 @@ function OverviewPanel({
             help={SUMMARY_FIELD_HELP.remainingCost}
             tone={remainingCost != null && Number(remainingCost) < 0 ? "negative" : null}
           />
+          </>}
           <SummaryMetric
             label="Requisitado aprovado"
             value={summary?.approvedRequisitionAmount == null ? "Indisponível" : formatCurrencyFromNumber(summary.approvedRequisitionAmount)}
@@ -6018,7 +6054,7 @@ function OverviewPanel({
           />
         </div>
         {summary?.purchaseTotalsUnavailableReason && <p role="status">{summary.purchaseTotalsUnavailableReason}</p>}
-        {summary?.purchasePhases?.length > 0 && <details><summary>Valores por etapa</summary>
+        {!contractWork && summary?.purchasePhases?.length > 0 && <details><summary>Valores por etapa</summary>
           <div className={styles.tableWrapper}><table className={styles.table}><thead><tr>
             <th>Etapa</th><th>Requisitado aprovado</th><th>Comprometido</th><th>Realizado</th>
           </tr></thead><tbody>{summary.purchasePhases.map((phase) => <tr key={phase.schedule_phase_id ?? "none"}>
@@ -6030,6 +6066,7 @@ function OverviewPanel({
         </details>}
       </div>
 
+      {!contractWork && <>
       <div className={styles.summaryGroup}>
         <span className={styles.summaryGroupTitle}>Recebimento das unidades</span>
         <div className={styles.integrationGrid}>
@@ -6061,6 +6098,7 @@ function OverviewPanel({
           />
         </div>
       </div>
+      </>}
 
       <div className={styles.summaryGroup}>
         <span className={styles.summaryGroupTitle}>Execução</span>
@@ -6100,13 +6138,19 @@ function OverviewPanel({
   )
 }
 
-function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
+function measurementCost(measurement, contractWork) {
+  return Number((contractWork ? measurement.grossAmount : measurement.netAmount) ?? measurement.measuredAmount ?? 0)
+}
+
+function ReportsPanel({ contractWork, budgetControl, loading, unavailable, units, schedulePhases, measurements, costAbc }) {
+  if (loading) return <div className={styles.empty} role="status">Conferindo custos, medições e etapas…</div>
+  if (unavailable) return <div className={styles.empty} role="alert">Confira o acesso às unidades, etapas e medições e recarregue a obra.</div>
   const approvedMeasurements = measurements.filter((measurement) => ["approved", "paid"].includes(measurement.status))
   const soldUnits = units.filter((unit) => ["sold", "delivered"].includes(unit.status))
   const inventoryValue = units.reduce((total, unit) => total + Number(unit.salePrice ?? 0), 0)
   const soldRevenue = soldUnits.reduce((total, unit) => total + Number(unit.salePrice ?? 0), 0)
   const measuredCost = approvedMeasurements.reduce(
-    (total, measurement) => total + Number(measurement.netAmount ?? measurement.measuredAmount ?? 0),
+    (total, measurement) => total + measurementCost(measurement, contractWork),
     0
   )
   const estimatedMargin = soldRevenue - measuredCost
@@ -6116,13 +6160,14 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
   const unitRows = units.map((unit) => {
     const unitMeasurements = approvedMeasurements.filter((measurement) => measurement.unitId === unit.id)
     const unitMeasuredCost = unitMeasurements.reduce(
-      (total, measurement) => total + Number(measurement.netAmount ?? measurement.measuredAmount ?? 0),
+      (total, measurement) => total + measurementCost(measurement, contractWork),
       0
     )
     const unitSalePrice = Number(unit.salePrice ?? 0)
 
     return {
       unit,
+      phaseCount: new Set(unitMeasurements.map((entry) => entry.schedulePhaseId).filter(Boolean)).size,
       unitMeasuredCost,
       estimatedMargin: unitSalePrice - unitMeasuredCost,
       lastPhaseName: unitMeasurements[0]?.schedulePhaseId
@@ -6133,7 +6178,7 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
   const phaseRows = schedulePhases.map((phase) => {
     const phaseMeasurements = approvedMeasurements.filter((measurement) => measurement.schedulePhaseId === phase.id)
     const phaseCost = phaseMeasurements.reduce(
-      (total, measurement) => total + Number(measurement.netAmount ?? measurement.measuredAmount ?? 0),
+      (total, measurement) => total + measurementCost(measurement, contractWork),
       0
     )
 
@@ -6145,7 +6190,16 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
     }
   })
 
-  const reportMetrics = [
+  const budgetMoney = (key) => budgetControl?.totals ? moneyFormatter.format(budgetControl.totals[key]) : "Indisponível"
+  const reportMetrics = contractWork ? [
+    { label: "Custo orçado", value: budgetMoney("budgeted"), hint: "Versão vigente" },
+    { label: "Realizado", value: budgetMoney("realized"), hint: "Títulos pagos e em aberto" },
+    { label: "Comprometido", value: budgetMoney("committed"), hint: "Inclui medições sem título" },
+    { label: budgetControl?.partial ? "Saldo parcial" : "Saldo orçamentário", value: budgetMoney("balance"), hint: "Orçado menos realizado e comprometido" },
+    { label: "Medido bruto", value: moneyFormatter.format(measuredCost), hint: "Aprovado e pago · não somar aos custos acima" },
+    { label: "Média por unidade", value: units.length ? moneyFormatter.format(unitRows.reduce((sum, row) => sum + row.unitMeasuredCost, 0) / units.length) : "—",
+      hint: `Medições vinculadas às ${units.length} unidades do cliente` },
+  ] : [
     { label: "Carteira total", value: formatCurrencyFromNumber(inventoryValue), hint: `${units.length} unidade(s)` },
     { label: "Receita vendida", value: formatCurrencyFromNumber(soldRevenue), hint: `${soldUnits.length} venda(s)` },
     { label: "Custo medido", value: formatCurrencyFromNumber(measuredCost), hint: `${linkedPayables} AP vinculada(s)` },
@@ -6155,7 +6209,7 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
   return (
     <div className={styles.integrationPanel}>
       {costAbc}
-      <div className={styles.integrationGrid}>
+      <div className={contractWork ? styles.contractMetrics : styles.integrationGrid}>
         {reportMetrics.map((item) => (
           <article key={item.label} className={styles.integrationCard}>
             <h3>{item.label}</h3>
@@ -6165,8 +6219,12 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
         ))}
       </div>
 
+      {contractWork && !budgetControl?.totals && <p role="status">Confira a versão vigente e o acesso ao saldo do orçamento.</p>}
+      {contractWork && budgetControl?.partial && <p role="status">
+        Saldo parcial. Confira os documentos sem etapa e os pedidos históricos no Orçamento.
+      </p>}
       <div className={styles.tableHeaderRow}>
-        <h2>Resultado por unidade</h2>
+        <h2>{contractWork ? "Custos e execução por unidade" : "Resultado por unidade"}</h2>
         <span className={styles.badgeMuted}>{unitRows.length} unidade(s)</span>
       </div>
       <div className={styles.tableWrapper}>
@@ -6174,26 +6232,28 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
           <thead>
             <tr>
               <th>Unidade</th>
-              <th>Status</th>
-              <th>Receita</th>
-              <th>Custo medido</th>
-              <th>Margem estimada</th>
+              {contractWork ? <th>Etapas medidas</th> : <><th>Status</th><th>Receita</th></>}
+              <th>{contractWork ? "Medido bruto" : "Custo medido"}</th>
+              {!contractWork && <th>Margem estimada</th>}
               <th>Última etapa medida</th>
-              <th>ERP</th>
+              {!contractWork && <th>ERP</th>}
             </tr>
           </thead>
           <tbody>
-            {unitRows.map(({ unit, unitMeasuredCost, estimatedMargin: unitEstimatedMargin, lastPhaseName }) => (
+            {unitRows.map(({ unit, phaseCount, unitMeasuredCost, estimatedMargin: unitEstimatedMargin, lastPhaseName }) => (
               <tr key={unit.id}>
                 <td>
                   <strong>{unit.code}</strong>
                   <p className={styles.rowSecondaryText}>{unit.description || unit.typology || "Sem descrição"}</p>
                 </td>
+                {contractWork ? <td>{phaseCount}</td> : <>
                 <td>{unitStatusLabel[unit.status] ?? unit.status}</td>
                 <td>{formatCurrencyFromNumber(unit.salePrice ?? 0)}</td>
-                <td>{formatCurrencyFromNumber(unitMeasuredCost)}</td>
-                <td>{formatCurrencyFromNumber(unitEstimatedMargin)}</td>
+                </>}
+                <td>{contractWork ? moneyFormatter.format(unitMeasuredCost) : formatCurrencyFromNumber(unitMeasuredCost)}</td>
+                {!contractWork && <td>{formatCurrencyFromNumber(unitEstimatedMargin)}</td>}
                 <td>{lastPhaseName}</td>
+                {!contractWork && <>
                 <td>
                   {unit.externalReceivableId ? (
                     <span className={styles.badgeSuccess}>AR vinculada</span>
@@ -6201,6 +6261,7 @@ function ReportsPanel({ units, schedulePhases, measurements, costAbc }) {
                     <span className={styles.badgeMuted}>Pendente</span>
                   )}
                 </td>
+                </>}
               </tr>
             ))}
           </tbody>
@@ -6291,17 +6352,17 @@ function ProjectDetailHeader({ project, units, schedulePhases }) {
         <DetailMetaItem
           label="Unidades"
           value={unitList.length ? `${unitList.length}` : "Nenhuma cadastrada"}
-          hint={unitList.length ? `${soldUnits} vendida(s) - ${availableUnits} disponível(is)` : null}
+          hint={project.developmentType === "CONTRACT_WORK" ? "Unidades do cliente" : unitList.length ? `${soldUnits} vendida(s) - ${availableUnits} disponível(is)` : null}
         />
         <DetailMetaItem
-          label="Carteira"
-          value={formatCurrencyFromNumber(portfolioTotal)}
-          hint={soldTotal > 0 ? `${formatCurrencyFromNumber(soldTotal)} já vendido` : "nada vendido ainda"}
+          label={project.developmentType === "CONTRACT_WORK" ? "Regime" : "Carteira"}
+          value={project.developmentType === "CONTRACT_WORK" ? "Empreitada" : formatCurrencyFromNumber(portfolioTotal)}
+          hint={project.developmentType === "CONTRACT_WORK" ? "Execução para cliente" : soldTotal > 0 ? `${formatCurrencyFromNumber(soldTotal)} já vendido` : "nada vendido ainda"}
         />
         {scheduleProgress !== null ? (
           <DetailMetaItem
             label="Cronograma"
-            value={`${scheduleProgress}% concluído`}
+            value={`${scheduleProgress}% físico informado`}
             hint={`${finishedPhases} de ${phases.length} etapa(s) finalizada(s)`}
           />
         ) : null}
@@ -6545,6 +6606,7 @@ function canSeeBankRepasses(bridge, project) {
 
 function UnitDetailPanel({
   bridge,
+  contractWork,
   onDownloadSummary,
   downloadingSummary,
   onBack,
@@ -6599,7 +6661,7 @@ function UnitDetailPanel({
   }, [blocks])
   const approvedMeasurements = measurements.filter((measurement) => ["approved", "paid"].includes(measurement.status))
   const measuredCost = approvedMeasurements.reduce(
-    (total, measurement) => total + Number(measurement.netAmount ?? measurement.measuredAmount ?? 0),
+    (total, measurement) => total + measurementCost(measurement, contractWork),
     0
   )
   const openMeasurements = measurements.filter(
@@ -6608,9 +6670,9 @@ function UnitDetailPanel({
   const linkedPayables = measurements.filter((measurement) => measurement.externalAccountsPayableId).length
   const estimatedMargin = Number(unit.salePrice ?? 0) - measuredCost
   const buyerName = (people ?? []).find((person) => person.id === unit.buyerPersonId)?.name?.trim() || "-"
-  const canReserve = unit.status === "available"
+  const canReserve = !contractWork && unit.status === "available"
   const canRelease = unit.status === "reserved"
-  const canSale = (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
+  const canSale = !contractWork && (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
   const canEditSale = canEditUnitSale(unit, bridge?.canUpdate?.("construction_units"))
 
   return (
@@ -6618,9 +6680,9 @@ function UnitDetailPanel({
       <div className={`${styles.scopeHeader} ${styles.unitDetailHeader}`}>
         <div className={styles.scopeMeta}>
           <div className={styles.detailTitleRow}>
-            <h2>{buyerName}</h2>
+            <h2>{contractWork ? unit.code : buyerName}</h2>
             <span className={`${styles.statusPill} ${styles[`status${unit.status}`] || ""}`}>
-              {unitStatusLabel[unit.status] ?? unit.status}
+              {contractWork ? "Unidade do cliente" : unitStatusLabel[unit.status] ?? unit.status}
             </span>
           </div>
         </div>
@@ -6678,6 +6740,7 @@ function UnitDetailPanel({
       <div className={styles.detailMetaGrid}>
         <DetailMetaItem label="Bloco" value={unit.blockId ? blockNameById[unit.blockId] ?? unit.blockId : "-"} />
         <DetailMetaItem label="Centro unidade" value={unit.analyticCostCenterId ? "Vinculado" : "Pendente"} />
+        {!contractWork && <>
         <DetailMetaItem label="Preço" value={formatMoney(unit.salePrice)} />
         <DetailMetaItem
           label="Contrato financeiro"
@@ -6687,6 +6750,7 @@ function UnitDetailPanel({
               : "Não vinculado"
           }
         />
+        </>}
       </div>
 
       <section className={styles.tabCard}>
@@ -6731,7 +6795,7 @@ function UnitDetailPanel({
             <p className={styles.metricHint}>Data de distrato: {formatDate(unit.terminatedAt)}</p>
           </article>
           <article className={styles.integrationCard}>
-            <h3>Custo medido</h3>
+            <h3>{contractWork ? "Medido bruto" : "Custo medido"}</h3>
             <p className={styles.metricValue}>{formatCurrencyFromNumber(measuredCost)}</p>
             <p className={styles.metricHint}>{linkedPayables} AP vinculada(s)</p>
           </article>
@@ -6740,11 +6804,13 @@ function UnitDetailPanel({
             <p className={styles.metricValue}>{openMeasurements}</p>
             <p className={styles.metricHint}>{measurements.length} medição(oes) no total</p>
           </article>
+        {!contractWork && <>
           <article className={styles.integrationCard}>
             <h3>Margem estimada</h3>
             <p className={styles.metricValue}>{formatCurrencyFromNumber(estimatedMargin)}</p>
             <p className={styles.metricHint}>preço menos custo aprovado</p>
           </article>
+        </>}
         </div>
       ) : null}
 
@@ -8603,6 +8669,7 @@ function RowActionsMenu({ label = "Ações", actions, busy = false, busyLabel = 
 }
 
 function UnitsList({
+  contractWork,
   units,
   emptyMessage = "Nenhuma unidade cadastrada para a obra selecionada.",
   blocks,
@@ -8663,15 +8730,15 @@ function UnitsList({
             <th role="columnheader" scope="col">Descrição</th>
             <th role="columnheader" scope="col">Bloco</th>
             <th role="columnheader" scope="col">Status</th>
-            <th role="columnheader" scope="col">Preço</th>
+            {!contractWork && <th role="columnheader" scope="col">Preço</th>}
             <th role="columnheader" scope="col" className={styles.recordActions}>Ações</th>
           </tr>
         </thead>
         <tbody role="rowgroup">
           {units.map((unit) => {
-            const canReserve = unit.status === "available"
+            const canReserve = !contractWork && unit.status === "available"
             const canRelease = unit.status === "reserved"
-            const canSale = (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
+            const canSale = !contractWork && (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
             const canEditSale = canEditUnitSale(unit, canEditDeliveredSale)
 
             return (
@@ -8683,10 +8750,10 @@ function UnitsList({
                 <td role="cell" className={styles.recordWide} data-label="Bloco">{unit.blockId ? blockNameById[unit.blockId] ?? unit.blockId : "-"}</td>
                 <td role="cell" data-label="Status">
                   <span className={`${styles.statusPill} ${styles[`status${unit.status}`] || ""}`}>
-                    {unitStatusLabel[unit.status] ?? unit.status}
+                    {contractWork && unit.status === "available" ? "Unidade do cliente" : unitStatusLabel[unit.status] ?? unit.status}
                   </span>
                 </td>
-                <td role="cell" data-label="Preço">{formatMoney(unit.salePrice)}</td>
+                {!contractWork && <td role="cell" data-label="Preço">{formatMoney(unit.salePrice)}</td>}
                 <td role="cell" className={styles.recordActions}>
                   <RowActionsMenu
                     actions={[
@@ -8756,7 +8823,8 @@ function UnitsList({
 }
 
 function ScheduleList({
-  phases, loading, error, onRetry, onEdit, onDelete, today, measuredByPhase, diary = null, onOpenDiary = null,
+  phases, measurements, budgetControl, loading, error, onRetry, onEdit, onDelete, today, measuredByPhase, diary = null,
+  onOpenDiary = null,
 }) {
   if (loading) {
     return (
@@ -8802,14 +8870,18 @@ function ScheduleList({
             <th role="columnheader" scope="col">Início previsto</th>
             <th role="columnheader" scope="col">Fim previsto</th>
             {measuredByPhase && <th role="columnheader" scope="col">Prazo</th>}
-            <th role="columnheader" scope="col">Progresso</th>
-            {measuredByPhase && <th role="columnheader" scope="col">Medido (% do valor)</th>}
+            <th role="columnheader" scope="col">Físico informado</th>
+            <th role="columnheader" scope="col" className={styles.progressScope}>Empreitada <InfoTip floating label="Execução da empreitada">A execução pondera as quantidades aprovadas pelos preços contratados. Itens concluídos atingiram a quantidade contratada. O avanço físico da obra é conferido pela engenharia.</InfoTip></th>
+            {measuredByPhase && <th role="columnheader" scope="col">Boletim do cliente</th>}
             {diary && <th role="columnheader" scope="col">Diário</th>}
             {(onEdit || onDelete) && <th role="columnheader" scope="col" className={styles.recordActions}>Ações</th>}
           </tr>
         </thead>
         <tbody role="rowgroup">
           {phases.map((phase) => {
+            const financial = budgetControl?.phases?.find((entry) => entry.phase_id === phase.id)
+            const posted = measurements.filter((row) => row.schedulePhaseId === phase.id && row.subcontractId && ["approved", "paid"].includes(row.status))
+            const measuredUnits = new Set(posted.map((row) => row.unitId).filter(Boolean)).size
             const measured = measuredByPhase?.get(phase.id)
             const valuePercent = measured && Number(measured.contracted) > 0
               ? (100 * Number(measured.accumulated) / Number(measured.contracted)).toLocaleString("pt-BR", { maximumFractionDigits: 2 })
@@ -8818,7 +8890,9 @@ function ScheduleList({
             const openDiaryLabel = `Abrir registros do diário na etapa ${phase.name}`
             return <tr role="row" key={phase.id}>
               <td role="cell" data-label="Ordem">{phase.sequenceOrder}</td>
-              <td role="cell" className={styles.recordTitle}>{phase.name}</td>
+              <td role="cell" className={styles.recordTitle}>{phase.name}
+                {financial?.inferred_items > 0 && <div className={styles.rowSecondaryText}>Etapa pelo histórico</div>}
+              </td>
               <td role="cell" data-label="Status">
                 <span className={`${styles.statusPill} ${styles[`status${phase.status}`] || ""}`}>
                   {scheduleStatusLabel[phase.status] ?? phase.status}
@@ -8827,8 +8901,21 @@ function ScheduleList({
               <td role="cell" data-label="Início previsto">{formatDate(phase.plannedStartDate)}</td>
               <td role="cell" data-label="Fim previsto">{formatDate(phase.plannedEndDate)}</td>
               {measuredByPhase && <td role="cell" data-label="Prazo">{phaseDeadline(phase, today)}</td>}
-              <td role="cell" data-label="Progresso">{Number(phase.progressPercent ?? 0)}%</td>
-              {measuredByPhase && <td role="cell" data-label="Medido (% do valor)">{valuePercent === null ? "—" : `${valuePercent}%`}</td>}
+              <td role="cell" data-label="Físico informado">{Number(phase.progressPercent ?? 0)}%
+                {phase.status === "planned" && (Number(financial?.measured_gross) > 0 || posted.length > 0) &&
+                  <div className={styles.rowSecondaryText}>Revisar início físico</div>}
+              </td>
+              <td role="cell" data-label="Empreitada">
+                {financial?.linked_items ? <>
+                  <strong className={financial.completed_items === financial.linked_items ? styles.badgeSuccess : styles.badgeMuted}>
+                    {financial.execution_percent != null && Number(financial.execution_percent).toLocaleString("pt-BR") + "% · "}
+                    {financial.completed_items}/{financial.linked_items} itens
+                  </strong>
+                  <div className={styles.rowSecondaryText}>{moneyFormatter.format(financial.measured_gross)}</div>
+                </> : posted.length ? formatCurrencyFromNumber(posted.reduce((sum, entry) => sum + measurementCost(entry, true), 0)) : "—"}
+                {measuredUnits > 0 && <div className={styles.rowSecondaryText}>{measuredUnits} unidade(s)</div>}
+              </td>
+              {measuredByPhase && <td role="cell" data-label="Boletim do cliente">{valuePercent === null ? "—" : `${valuePercent}%`}</td>}
               {diary && <td role="cell" data-label="Diário">
                 {onOpenDiary && diary.rows?.get(phase.id)?.last_entry_date
                   ? <button type="button" className={styles.diaryLink} title={openDiaryLabel}
