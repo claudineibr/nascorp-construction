@@ -618,6 +618,17 @@
   row-gap: 0;
 }
 
+.titleWithHelp {
+  align-items: center;
+  display: inline-flex;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.titleWithHelp > * {
+  white-space: normal;
+}
+
 .projectTabCard > .tableCard > .tableHeaderRow > div:first-child {
   display: contents;
 }
@@ -2531,4 +2542,23 @@
 .fixedHeaderDialog > .modalFooter {
   border-top: 1px solid var(--color-border);
   padding: 1rem 1.1rem;
+}
+
+@media (width <= 640px) {
+  .projectTabCard > .tableCard > .tableHeaderRow:has(.titleWithHelp) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.65rem;
+  }
+
+  .projectTabCard > .tableCard > .tableHeaderRow:has(.titleWithHelp) > .tableHeaderActions {
+    grid-column: 1;
+    grid-row: 2;
+    justify-content: flex-start;
+  }
+
+  .projectTabCard > .tableCard > .tableHeaderRow:has(.titleWithHelp) > .tableHeaderActions > button {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: nowrap;
+  }
 }

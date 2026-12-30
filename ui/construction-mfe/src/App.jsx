@@ -5166,12 +5166,12 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           {projectDetailTab === "diary" && ProjectDiary ? (
             <DomainCard
               title={
-                <>
+                <span className={styles.titleWithHelp}>
                   Diário de obra
                   <InfoTip floating label="Sobre o diário de obra">
                     Registro do que aconteceu na obra em cada dia. Pode indicar a etapa, mas não altera o Cronograma.
                   </InfoTip>
-                </>
+                </span>
               }
               renderContent={(renderActions) => <ProjectDiary
                 key={`${companyId}-${selectedProject.id}-${diaryView.revision}`} projectId={selectedProject.id}
