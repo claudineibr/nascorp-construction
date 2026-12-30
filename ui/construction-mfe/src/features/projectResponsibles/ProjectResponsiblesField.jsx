@@ -51,7 +51,8 @@ export function ProjectResponsiblesField({ projectId, value, onChange, label, la
   return (
     <div className={styles.responsibles} role="group" aria-label={label}>
       <PersonPicker label={label} labelHelp={labelHelp} value="" onChange={add} disabled={disabled || full}
-        emptyLabel={full ? `Limite de ${MAX_RESPONSIBLES} pessoas atingido` : "Buscar pessoa pelo nome para adicionar"} />
+        businessRole="employee"
+        emptyLabel={full ? `Limite de ${MAX_RESPONSIBLES} pessoas atingido` : "Buscar funcionário pelo nome para adicionar"} />
       {value.length > 0 && <ul className={styles.list} aria-live="polite">
         {value.map((personId) => {
           const person = check.people[personId]
