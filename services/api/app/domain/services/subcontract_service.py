@@ -49,13 +49,30 @@ class SubcontractService:
             "global_amount": str(row.global_amount) if row.global_amount is not None else None}
 
     @staticmethod
+    def itemized_amounts(balance, reserved):
+        remaining, provisional = money(Decimal(balance)), money(Decimal(reserved))
+        if not provisional:
+            return {"remaining_amount": str(remaining)}
+        return {"unmeasured_amount": str(remaining), "provisional_amount": str(provisional),
+                "remaining_amount": str(remaining - provisional)}
+
+    @staticmethod
+    def unmeasured(items, requested=None):
+        requested = requested or {}
+        return money(sum(((item.quantity - item.consumed_quantity - requested.get(item.id, 0)) *
+            (item.material_unit_price + item.labor_unit_price) for item in items if item.active), Decimal("0")))
+
+    async def reserved(self, row):
+        return (await self.repository.global_paid_totals(row.company_id, [row.id])).get(row.id, 0)
+
+    @staticmethod
     def amounts(row, totals, paid):
         if row.pricing_mode == "GLOBAL":
             paid_amount = money(Decimal(paid.get(row.id, 0)))
             return {"total_amount": str(money(row.global_amount)), "paid_amount": str(paid_amount),
                 "remaining_amount": str(money(row.global_amount - paid_amount))}
         return {"total_amount": str(money(Decimal(totals.get(row.id, (0, 0))[0]))),
-            "remaining_amount": str(money(Decimal(totals.get(row.id, (0, 0))[1])))}
+            **SubcontractService.itemized_amounts(totals.get(row.id, (0, 0))[1], paid.get(row.id, 0))}
 
     @staticmethod
     def measured_amounts(row, totals):
@@ -66,7 +83,7 @@ class SubcontractService:
     async def list(self, company_id, project_id):
         rows = await self.repository.list(company_id, project_id)
         totals = await self.repository.item_totals(company_id, [row.id for row in rows])
-        paid = await self.repository.global_paid_totals(company_id, [row.id for row in rows if row.pricing_mode == "GLOBAL"])
+        paid = await self.repository.global_paid_totals(company_id, [row.id for row in rows if row.pricing_mode in {"ITEMIZED", "GLOBAL"}])
         measured = await self.repository.measured_totals(company_id, [row.id for row in rows if row.pricing_mode == "MEASURED"])
         return [{**self.header(row), **(self.measured_amounts(row, measured) if row.pricing_mode == "MEASURED"
             else self.amounts(row, totals, paid))} for row in rows]
@@ -93,9 +110,11 @@ class SubcontractService:
                 "consumed_quantity": str(consumed.get(item["id"], Decimal("0"))),
                 "remaining_quantity": str(max(Decimal("0"), Decimal(item["quantity"]) -
                     consumed.get(item["id"], Decimal("0"))))} for item in version.sheet["items"]]}
-        paid = await self.repository.global_paid_totals(company_id, [row.id]) if row.pricing_mode == "GLOBAL" else {}
+        paid = await self.repository.global_paid_totals(company_id, [row.id]) if row.pricing_mode in {"ITEMIZED", "GLOBAL"} else {}
         measured = await self.repository.measured_totals(company_id, [row.id]) if row.pricing_mode == "MEASURED" else {}
-        return {**self.header(row), "items": [{"id": item.id, "sequence_number": item.sequence_number,
+        bulletins = await self.repository.provisional_bulletins(company_id, row.id) if (
+            row.pricing_mode == "ITEMIZED" and paid.get(row.id)) else []
+        return {**self.header(row), **({"provisional_bulletins": bulletins} if bulletins else {}), "items": [{"id": item.id, "sequence_number": item.sequence_number,
             "schedule_phase_id": item.schedule_phase_id, "budget_id": item.budget_id,
             "budget_line_id": item.budget_line_id, "posted_phase_id": posted.get(item.id),
             "product_id": item.product_id, "service_template_id": item.service_template_id,
@@ -106,8 +125,7 @@ class SubcontractService:
             "labor_unit_price": str(item.labor_unit_price), "consumed_quantity": str(item.consumed_quantity),
             "remaining_quantity": str(item.quantity - item.consumed_quantity), "active": item.active}
             for item in sorted(items, key=lambda item: item.sequence_number)],
-            "remaining_amount": str(money(sum(((item.quantity - item.consumed_quantity) *
-                (item.material_unit_price + item.labor_unit_price) for item in items if item.active), Decimal("0")))),
+            **(self.itemized_amounts(self.unmeasured(items), paid.get(row.id, 0)) if row.pricing_mode == "ITEMIZED" else {}),
             **(self.amounts(row, {}, paid) if row.pricing_mode == "GLOBAL" else {}),
             **(self.measured_amounts(row, measured) if row.pricing_mode == "MEASURED" else {})}
 
@@ -145,6 +163,9 @@ class SubcontractService:
             row = await self.get(company_id, contract_id, True)
             if row.project_id != project_id or row.status in {"CLOSED", "CANCELED"}:
                 self.fail("O contrato não pode ser alterado nesta obra ou situação.")
+            if (row.pricing_mode == "ITEMIZED" and row.supplier_person_id != request.supplier_person_id
+                    and await self.reserved(row)):
+                self.fail("O fornecedor não pode mudar enquanto houver abatimentos provisórios.")
             if row.pricing_mode != request.pricing_mode and (
                     row.released_version or await self.repository.has_contract_activity(company_id, row.id)):
                 self.fail("A modalidade não pode mudar depois de liberar o contrato.")
@@ -269,6 +290,13 @@ class SubcontractService:
         elif not active or sum((Decimal(item["quantity"]) * (Decimal(item["material_unit_price"]) +
             Decimal(item["labor_unit_price"])) for item in active), Decimal("0")) <= 0:
             self.fail("A planilha precisa conter itens ativos com valor positivo.")
+        if detail.get("provisional_amount"):
+            bills = await self.repository.direct_bills(company_id, contract_id, True)
+            if Decimal(detail["remaining_amount"]) < sum((bill.amount - bill.deducted_amount for bill in bills), Decimal("0")):
+                self.fail("O saldo da planilha não cobre os abatimentos provisórios.")
+            detail["remaining_amount"] = detail.pop("unmeasured_amount")
+            detail.pop("provisional_amount")
+            detail.pop("provisional_bulletins", None)
         if active:
             linked = {item["budget_id"] for item in active if item["budget_id"] and not Decimal(item["consumed_quantity"])}
             if linked:
@@ -435,6 +463,9 @@ class SubcontractService:
                 self.fail("O contrato não possui saldo disponível para nova medição.")
             return
         items = await self.repository.items(contract.company_id, contract.id)
+        reserved = await self.reserved(contract)
+        if reserved and self.unmeasured(items) <= reserved:
+            self.fail("O saldo financeiro acabou. Confira os boletins com abatimento provisório antes de medir.")
         if not any(item.active and item.quantity > item.consumed_quantity for item in items):
             _logger.info(f"[subcontract.measurement] sem_saldo: company_id={contract.company_id} contract_id={contract.id}")
             self.fail(f"O contrato {contract.code} não possui saldo disponível para nova medição. "
@@ -522,6 +553,12 @@ class SubcontractService:
             item = by_id[item_id]
             if not item.active or item.consumed_quantity + quantity > item.quantity:
                 self.fail(f"Saldo insuficiente para o item {item.description}.")
+        reserved = await self.reserved(contract)
+        if reserved:
+            remaining = self.unmeasured(items, requested)
+            credits = sum((bill.amount - bill.deducted_amount for bill in bills.values()), Decimal("0"))
+            if remaining < reserved + credits - measurement.direct_billing_amount:
+                self.fail(f"Saldo financeiro insuficiente. Detalhe os boletins que já abatem {brl(reserved)} da empreitada.")
         measurement.approval_cycle += 1
         for item_id, quantity in requested.items():
             by_id[item_id].consumed_quantity += quantity
@@ -618,6 +655,15 @@ class SubcontractService:
         await self.repository.lock_direct_bill_document(company_id, request.payable_document_id)
         if contract.status != "RELEASED":
             self.fail("O contrato mudou de situação durante a validação do documento.")
+        reserved = await self.reserved(contract) if contract.pricing_mode == "ITEMIZED" else 0
+        if reserved:
+            items = await self.repository.items(company_id, contract.id, True)
+            bills = await self.repository.direct_bills(company_id, contract.id, True)
+            credits = sum((bill.amount - bill.deducted_amount for bill in bills), Decimal("0"))
+            if self.unmeasured(items) < reserved + credits + request.amount:
+                self.fail("O faturamento direto excede o saldo após os abatimentos provisórios.")
+        if await self.repository.active_global_payable(company_id, request.payable_document_id):
+            self.fail("Este título já está vinculado a um contrato de empreitada.")
         if await self.repository.direct_bill_by_document(company_id, request.payable_document_id):
             self.fail("Este documento já está vinculado a faturamento direto.")
         bill = ConstructionSubcontractDirectBill(id=uuid4(), company_id=company_id, contract_id=contract.id,
@@ -714,6 +760,8 @@ class SubcontractService:
             self.fail("Remova os serviços lançados antes de cancelar o contrato; use encerramento para preservar o histórico.")
         if cancel and row.pricing_mode == "GLOBAL" and await self.repository.has_contract_activity(company_id, contract_id):
             self.fail("Tire as OS e as DNFs do contrato global antes de cancelá-lo; use encerramento para parar de vincular OS.")
+        if cancel and row.pricing_mode == "ITEMIZED" and await self.reserved(row):
+            self.fail("Confira os abatimentos provisórios antes de cancelar esta empreitada.")
         if cancel and any(item.consumed_quantity > 0 for item in items):
             self.fail("Estorne as medições antes de cancelar o contrato; use encerramento para eliminar apenas o saldo.")
         row.status, row.closure_reason, row.closed_by_user_id = "CANCELED" if cancel else "CLOSED", reason.strip(), actor_user_id

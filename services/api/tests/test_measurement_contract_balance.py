@@ -25,12 +25,39 @@ async def test_new_measurement_requires_active_remaining_quantity(quantities, al
     items = [SimpleNamespace(quantity=Decimal(quantity), consumed_quantity=Decimal(consumed), active=active)
         for quantity, consumed, active in quantities]
     service.repository.items = AsyncMock(return_value=items)
+    service.repository.global_paid_totals = AsyncMock(return_value={})
     if allowed:
         await service.ensure_measurement_balance(contract)
     else:
         with pytest.raises(ConstructionDomainError, match="não possui saldo disponível para nova medição"):
             await service.ensure_measurement_balance(contract)
     service.repository.items.assert_awaited_once_with(contract.company_id, contract.id)
+
+
+@pytest.mark.asyncio
+async def test_provisional_balance_reserves_money_only_until_the_bulletin_is_detailed():
+    service = SubcontractService(SimpleNamespace(repository=SimpleNamespace(session=MagicMock(), scope=None)))
+    contract = SimpleNamespace(id=uuid4(), company_id=uuid4(), code="C-0003", pricing_mode="ITEMIZED")
+    item = SimpleNamespace(id=uuid4(), active=True, quantity=Decimal("10"), consumed_quantity=Decimal("2"),
+                           labor_unit_price=Decimal("1.25001"), material_unit_price=Decimal("0"))
+    service.repository.items = AsyncMock(return_value=[item])
+    service.repository.global_paid_totals = AsyncMock(return_value={contract.id: Decimal("10.00")})
+
+    with pytest.raises(ConstructionDomainError, match="saldo financeiro"):
+        await service.ensure_measurement_balance(contract)
+
+    service.repository.global_paid_totals.return_value = {}
+    await service.ensure_measurement_balance(contract)
+    assert item.consumed_quantity == Decimal("2")
+
+
+def test_provisional_amount_preserves_the_full_service_balance_and_contract_price():
+    contract = SimpleNamespace(id=uuid4(), pricing_mode="ITEMIZED")
+    totals = {contract.id: (Decimal("1175000"), Decimal("983471.3942688411"))}
+    assert SubcontractService.amounts(contract, totals, {contract.id: Decimal("142292.11")}) == {
+        "total_amount": "1175000.00", "unmeasured_amount": "983471.39",
+        "provisional_amount": "142292.11", "remaining_amount": "841179.28",
+    }
 
 
 def test_phase_must_match_contract_except_for_legacy_items():

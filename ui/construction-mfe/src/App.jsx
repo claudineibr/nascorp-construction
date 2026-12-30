@@ -1493,6 +1493,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
 
   const [units, setUnits] = useState([])
   const unitLoadRequest = useRef(0)
+  const [loadedUnitsProjectId, setLoadedUnitsProjectId] = useState(null)
   const [loadingUnits, setLoadingUnits] = useState(false)
   const [unitError, setUnitError] = useState(null)
   const [isUnitModalOpen, setIsUnitModalOpen] = useState(false)
@@ -1882,7 +1883,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         bridge,
         projectId: activeProjectId,
       })
-      if (requestId === unitLoadRequest.current) setUnits(result.items)
+      if (requestId === unitLoadRequest.current) {
+        setUnits(result.items)
+        setLoadedUnitsProjectId(activeProjectId)
+      }
     } catch (requestError) {
       if (requestId === unitLoadRequest.current) {
         setUnitError(requestError?.message ?? "Não foi possível carregar as unidades.")
@@ -2099,6 +2103,13 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   }, [projectDetailTab, loadSchedulePhases, viewMode])
 
   useEffect(() => {
+    if (viewMode === "projectDetail" && projectDetailTab === "subcontracts" && activeProjectId
+        && loadedUnitsProjectId !== activeProjectId && bridge.canRead?.("construction_units")) {
+      void loadUnits()
+    }
+  }, [activeProjectId, bridge, loadedUnitsProjectId, loadUnits, projectDetailTab, viewMode])
+
+  useEffect(() => {
     if (viewMode !== "projectDetail" || projectDetailTab !== "units") {
       return
     }
@@ -2205,6 +2216,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setActiveUnitId(null)
     setUnitDetailTab("summary")
     setUnits([])
+    setLoadedUnitsProjectId(null)
     setLoadingUnits(false)
     setUnitPaymentPlan(null)
     setUnitPaymentPlanError(null)
@@ -5057,7 +5069,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         <>
           <ProjectDetailHeader
             project={selectedProject}
-            units={units}
+            units={loadedUnitsProjectId === selectedProject.id ? units : null}
+            unitError={unitError}
+            canReadUnits={bridge.canRead?.("construction_units")}
             schedulePhases={schedulePhases}
           />
 
@@ -6318,7 +6332,7 @@ function ReportsPanel({ contractWork, budgetControl, loading, unavailable, units
   )
 }
 
-function ProjectDetailHeader({ project, units, schedulePhases }) {
+function ProjectDetailHeader({ project, units, schedulePhases, unitError, canReadUnits }) {
   const unitList = units ?? []
   const soldUnits = unitList.filter((unit) => ["sold", "delivered"].includes(unit.status)).length
   const availableUnits = unitList.filter((unit) => unit.status === "available").length
@@ -6364,11 +6378,13 @@ function ProjectDetailHeader({ project, units, schedulePhases }) {
       </div>
       <div className={styles.projectMetaGrid}>
         <DetailMetaItem label="Prazo" value={periodLabel} hint={periodHint} />
-        <DetailMetaItem
-          label="Unidades"
-          value={unitList.length ? `${unitList.length}` : "Nenhuma cadastrada"}
-          hint={project.developmentType === "CONTRACT_WORK" ? "Unidades do cliente" : unitList.length ? `${soldUnits} vendida(s) - ${availableUnits} disponível(is)` : null}
-        />
+        {canReadUnits && (
+          <DetailMetaItem
+            label="Unidades"
+            value={units ? unitList.length || "Nenhuma cadastrada" : unitError ? "Indisponível" : "—"}
+            hint={project.developmentType === "CONTRACT_WORK" ? "Unidades do cliente" : unitList.length ? `${soldUnits} vendida(s) - ${availableUnits} disponível(is)` : null}
+          />
+        )}
         <DetailMetaItem
           label={project.developmentType === "CONTRACT_WORK" ? "Regime" : "Carteira"}
           value={project.developmentType === "CONTRACT_WORK" ? "Empreitada" : formatCurrencyFromNumber(portfolioTotal)}

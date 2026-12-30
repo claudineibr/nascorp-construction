@@ -34,10 +34,12 @@ class Bulletin(Record):
     reference: str = Field(min_length=1, max_length=60)
     evidence: str = Field(min_length=5, max_length=500)
     document_id: UUID
-    document_number: str = Field(min_length=1, max_length=60)
+    document_number: str | None = Field(default=None, min_length=1, max_length=60)
+    document_description: str | None = Field(default=None, min_length=1, max_length=1000)
+    provisional: bool = False
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     competence: date | None = None
-    lines: list[Line] = Field(min_length=1, max_length=5000)
+    lines: list[Line] = Field(default_factory=list, max_length=5000)
 
 
 class Recovery(Record):
@@ -55,6 +57,70 @@ def require(condition, message):
         raise ValueError(message)
 
 
+async def provisional_link(query, batch, bulletin, key):
+    links = await query("""
+        SELECT id,contract_id,payable_document_id,amount,document_snapshot AS snapshot
+        FROM construction.construction_subcontract_payables
+        WHERE company_id=:company_id AND status='ACTIVE' AND
+            (payable_document_id=:doc OR (contract_id=:contract_id AND document_snapshot->>'bulletin_key'=:key))
+        FOR UPDATE
+    """, doc=bulletin.document_id, key=str(key))
+    if links:
+        link = links[0]
+        require(len(links) == 1 and link.contract_id == batch.contract_id and link.amount == bulletin.amount
+                and link.payable_document_id == bulletin.document_id and link.snapshot.get("kind") == "PROVISIONAL"
+                and link.snapshot.get("bulletin_key") == str(key)
+                and (not bulletin.provisional or link.snapshot.get("evidence") == bulletin.evidence),
+                f"{bulletin.reference} · o título ou boletim já tem outro vínculo.")
+    if links or bulletin.provisional:
+        require(not await query("""
+            SELECT 1 FROM construction.construction_measurements
+            WHERE company_id=:company_id AND ((external_accounts_payable_id=:doc AND deleted_at IS NULL)
+                OR (subcontract_id=:contract_id AND code LIKE :prefix)) LIMIT 1
+        """, doc=bulletin.document_id, prefix=f"HIST-{key.hex[:16]}-%"),
+            f"{bulletin.reference} · já existe medição para este título ou boletim.")
+    return links[0] if links else None
+
+
+async def reserve_title(query, bulletin, key, status, operator):
+    snapshot = dict(kind="PROVISIONAL", bulletin_key=str(key), reference=bulletin.reference, operator=operator,
+                    evidence=bulletin.evidence, original_status=status, number=bulletin.document_number,
+                    description=bulletin.document_description)
+    await query("""
+        INSERT INTO construction.construction_subcontract_payables
+            (id,company_id,contract_id,payable_document_id,amount,status,document_snapshot)
+        VALUES (:id,:company_id,:contract_id,:doc,:amount,'ACTIVE',CAST(:snapshot AS jsonb))
+    """, id=uuid5(key, str(bulletin.document_id)), doc=bulletin.document_id, amount=bulletin.amount,
+        snapshot=json.dumps(snapshot, ensure_ascii=False))
+    logger.info(f"[history] provisional document={bulletin.document_id} amount={bulletin.amount}")
+
+
+async def convert_title(query, link, operator):
+    changed = await query("""
+        UPDATE construction.construction_subcontract_payables
+        SET status='REMOVED', updated_at=now(), document_snapshot=document_snapshot ||
+            jsonb_build_object('detailed_by',CAST(:operator AS text),'detailed_at',now())
+        WHERE id=:id AND company_id=:company_id AND contract_id=:contract_id
+            AND status='ACTIVE' AND document_snapshot->>'kind'='PROVISIONAL' RETURNING id
+    """, id=link.id, operator=operator)
+    require(len(changed) == 1, "O abatimento provisório mudou. Refaça a conferência.")
+    logger.info(f"[history] detailed document={link.payable_document_id} amount={link.amount}")
+
+
+async def check_balance(query):
+    balance = (await query("""
+        SELECT round(sum((i.quantity-i.consumed_quantity)*(i.material_unit_price+i.labor_unit_price)),2) AS remaining,
+            (SELECT coalesce(sum(p.amount),0) FROM construction.construction_subcontract_payables p
+                WHERE p.company_id=:company_id AND p.contract_id=:contract_id AND p.status='ACTIVE') AS reserved,
+            (SELECT coalesce(sum(b.amount-b.deducted_amount),0) FROM construction.construction_subcontract_direct_bills b
+                WHERE b.company_id=:company_id AND b.contract_id=:contract_id AND b.status='ACTIVE') AS credits
+        FROM construction.construction_subcontract_items i
+        WHERE i.company_id=:company_id AND i.contract_id=:contract_id AND i.active
+    """))[0]
+    require(balance.remaining is not None and balance.remaining >= balance.reserved + balance.credits,
+            "Os títulos e abatimentos ultrapassam o saldo da empreitada.")
+
+
 async def recover(session, batch, operator):
     require(operator.strip(), "Identifique o responsável pela recuperação.")
     context = batch.model_dump(exclude={"bulletins"})
@@ -70,6 +136,8 @@ async def recover(session, batch, operator):
     for document in sorted(documents):
         await query("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",
                     key=f"shared-payable:{company}:{document}")
+        await query("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",
+                    key=f"subcontract-direct-bill:{company}:{document}")
 
     headers = await query("""
         SELECT c.valid_from, c.valid_to, p.analytic_cost_center_id AS center, v.sheet, b.data
@@ -108,11 +176,11 @@ async def recover(session, batch, operator):
         WHERE company_id=:company_id AND project_id=:project_id AND supplier_person_id=:supplier_id
             AND deleted_at IS NULL AND status IN ('OPEN','PARTIALLY_RECEIVED') LIMIT 1
     """), "Confira o pedido em aberto deste fornecedor antes de recuperar a empreitada.")
-    require(not await query("""
+    operational = await query("""
         SELECT 1 FROM construction.construction_measurements
         WHERE company_id=:company_id AND project_id=:project_id AND subcontract_id=:contract_id
             AND deleted_at IS NULL AND measurement_type IS DISTINCT FROM 'HISTORICAL' LIMIT 1
-    """), "Já existem medições operacionais neste contrato. Concilie antes de importar.")
+    """)
     require(not await query("""
         SELECT 1 FROM public.construction_budget_records
         WHERE company_id=:company_id AND project_id=:project_id AND kind='assignment' AND status='active'
@@ -124,15 +192,25 @@ async def recover(session, batch, operator):
     for bulletin in batch.bulletins:
         doc = bulletin.document_id
         reference = bulletin.reference
+        require(bulletin.provisional != bool(bulletin.lines),
+                f"{reference} · informe os serviços ou indique explicitamente o abatimento provisório sem itens.")
+        require(bulletin.document_number or bulletin.document_description,
+                f"{reference} · confirme a descrição original do título sem número.")
         titles = await query("""
-            SELECT d.id, i.due_date FROM public.accounts_payable_documents d
+            SELECT d.id, d.status, i.due_date FROM public.accounts_payable_documents d
             JOIN public.accounts_payable_installments i ON i.company_id=d.company_id AND i.document_id=d.id
                 AND i.deleted_at IS NULL
             WHERE d.id=:doc AND d.company_id=:company_id AND d.person_id=:supplier_id
-                AND d.document_number=:number AND d.total_amount=:amount AND d.deleted_at IS NULL
-                AND d.status='PAID' AND d.approval_status='APPROVED' AND d.origin_type='EXPENSE'
+                AND d.document_number IS NOT DISTINCT FROM :number AND d.total_amount=:amount AND d.deleted_at IS NULL
+                AND (CAST(:description AS text) IS NULL OR btrim(d.description)=:description)
+                AND d.approval_status='APPROVED' AND d.origin_type='EXPENSE' AND d.origin_id IS NULL
                 AND coalesce(d.discount_amount,0)=0 AND coalesce(d.freight_amount,0)=0
-                AND d.installments=1 AND i.status='PAID' AND i.paid_amount=d.total_amount AND i.outstanding_amount=0
+                AND d.installments=1 AND i.original_amount=d.total_amount
+                AND ((d.status='PAID' AND i.status='PAID' AND i.paid_amount=d.total_amount AND i.outstanding_amount=0)
+                    OR (d.status='OPEN' AND i.status='OPEN' AND coalesce(i.paid_amount,0)=0
+                        AND i.paid_at IS NULL AND i.outstanding_amount=d.total_amount))
+                AND NOT EXISTS (SELECT 1 FROM public.purchase_order_documents po
+                    WHERE po.company_id=d.company_id AND po.payable_document_id=d.id AND po.deleted_at IS NULL)
                 AND NOT EXISTS (SELECT 1 FROM public.accounts_payable_taxes t
                     WHERE t.document_id=d.id AND t.deleted_at IS NULL AND t.retained AND t.tax_amount<>0)
                 AND (SELECT count(*) FROM public.accounts_payable_cost_allocations a
@@ -141,16 +219,26 @@ async def recover(session, batch, operator):
                     WHERE a.document_id=d.id AND a.deleted_at IS NULL AND a.cost_center_id=:center
                     AND a.schedule_phase_id IS NULL AND a.percentage=100
                     AND coalesce(a.allocated_amount,d.total_amount)=d.total_amount)
-                AND NOT EXISTS (SELECT 1 FROM construction.construction_subcontract_payables l
-                    WHERE l.company_id=d.company_id AND l.payable_document_id=d.id AND l.status='ACTIVE')
                 AND NOT EXISTS (SELECT 1 FROM construction.construction_subcontract_direct_bills l
                     WHERE l.company_id=d.company_id AND l.payable_document_id=d.id AND l.status='ACTIVE')
             FOR SHARE OF d,i
-        """, doc=doc, number=bulletin.document_number, amount=bulletin.amount, center=header.center)
-        require(len(titles) == 1, f"{reference} · confira título, pagamento integral, rateio e vínculos.")
+        """, doc=doc, number=bulletin.document_number, description=bulletin.document_description,
+            amount=bulletin.amount, center=header.center)
+        require(len(titles) == 1, f"{reference} · confira título, parcela paga ou aberta, rateio e vínculos.")
+        title = titles[0]
         if bulletin.competence:
             require(header.valid_from <= bulletin.competence and
                     (not header.valid_to or bulletin.competence <= header.valid_to), f"{reference} · fora da vigência.")
+        batch_key = uuid5(contract, reference.casefold())
+        pending = await provisional_link(query, batch, bulletin, batch_key)
+        if bulletin.provisional:
+            require(not operational or pending, f"{reference} · concilie as medições operacionais antes de importar.")
+            if not pending:
+                await reserve_title(query, bulletin, batch_key, title.status, operator)
+            report.append(dict(reference=reference, document=bulletin.document_number, document_id=str(doc),
+                               status=title.status, amount=str(bulletin.amount), measurements=0, items=0, units=0,
+                               provisional=True, result="preservado" if pending else "abatido"))
+            continue
         lines = {}
         groups = defaultdict(list)
         for line in bulletin.lines:
@@ -179,8 +267,7 @@ async def recover(session, batch, operator):
         split = allocate_bulletin(lines, bulletin.amount)
         ordered = sorted(bulletin.lines, key=lambda row: (str(row.item_id), str(row.unit_id)))
         canonical = bulletin.model_copy(update={"lines": ordered})
-        fingerprint = sha256(canonical.model_dump_json().encode()).hexdigest()
-        batch_key = uuid5(contract, reference.casefold())
+        fingerprint = sha256(canonical.model_dump_json(exclude={"provisional", "document_description"}).encode()).hexdigest()
         ids = {g: uuid5(batch_key, f"{g[0]}:{g[1]}") for g in groups}
         existing = await query("""
             SELECT id, project_id, supplier_person_id, subcontract_id, subcontract_version_id, external_accounts_payable_id,
@@ -197,21 +284,26 @@ async def recover(session, batch, operator):
                 and m.external_accounts_payable_id == doc and m.external_accounts_payable_shared
                 and m.supplier_person_id == batch.supplier_id and m.document_number == bulletin.document_number
                 and m.competence_date == bulletin.competence
-                and m.status == "paid" and not m.deleted_at and m.measurement_type == "HISTORICAL"
+                and m.status == ("paid" if title.status == "PAID" else "approved")
+                and not m.deleted_at and m.measurement_type == "HISTORICAL"
                 for m in existing), f"{reference} · título ou referência já utilizado, ou recuperação parcial.")
         else:
+            require(pending or not operational, f"{reference} · concilie antes as medições operacionais.")
             for line in bulletin.lines:
                 usage[line.item_id] += line.quantity
                 item = items[line.item_id]
                 require(item.consumed_quantity + usage[line.item_id] <= item.quantity,
                         f"{reference} · saldo insuficiente no serviço {item.sequence_number}.")
-            await save_history(query, bulletin, titles[0].due_date, groups, ids, batch_key, lines, split,
+            if pending:
+                await convert_title(query, pending, operator)
+            await save_history(query, bulletin, title, groups, ids, batch_key, lines, split,
                                snapshots, fingerprint, operator)
         await verify_history(query, ids, lines, split, fingerprint, bulletin)
         report.append(dict(reference=reference, document=bulletin.document_number, amount=str(bulletin.amount),
                            measurements=len(groups), items=len(lines), units=len({u for _, u in groups if u}),
                            rounding=str(bulletin.amount - sum(cents(q * (m + l)) for _, _, q, m, l in lines.values())),
-                           result="preservado" if existing else "recuperado"))
+                           status=title.status, provisional=False, document_id=str(doc),
+                           result="preservado" if existing else "detalhado" if pending else "recuperado"))
     for item_id, quantity in usage.items():
         await query("""
             UPDATE construction.construction_subcontract_items SET consumed_quantity=consumed_quantity+:quantity,
@@ -225,12 +317,13 @@ async def recover(session, batch, operator):
         GROUP BY i.id HAVING i.consumed_quantity<>coalesce(sum(u.quantity),0) OR i.consumed_quantity>i.quantity
         LIMIT 1
     """), "O consumo registrado não corresponde ao saldo dos serviços do contrato.")
+    await check_balance(query)
     logger.info(f"[history] checked company={company} contract={contract} bulletins={len(report)} "
                 f"total={sum(b.amount for b in batch.bulletins)} updated_items={len(usage)}")
     return report
 
 
-async def save_history(query, bulletin, due, groups, ids, batch_key, lines, split, snapshots, fingerprint, operator):
+async def save_history(query, bulletin, title, groups, ids, batch_key, lines, split, snapshots, fingerprint, operator):
     for group, keys in groups.items():
         phase, unit = group
         mid = ids[group]
@@ -243,10 +336,11 @@ async def save_history(query, bulletin, due, groups, ids, batch_key, lines, spli
                  status, approval_cycle, gross_amount, net_amount, measured_amount, retentions_amount, document_number,
                  external_accounts_payable_id, external_accounts_payable_shared, external_accounts_payable_status)
             VALUES (:id,:company_id,:project_id,:supplier_id,:contract_id,:version_id,:phase,:unit,:code,:description,
-                :competence,:due,'CONTRACT','HISTORICAL','paid',0,:total,:total,:total,0,:number,:doc,true,'PAID')
+                :competence,:due,'CONTRACT','HISTORICAL',:state,0,:total,:total,:total,0,:number,:doc,true,:financial)
         """, id=mid, phase=phase, unit=unit, code=f"HIST-{batch_key.hex[:16]}-{mid.hex[:16]}",
             description=f"Histórico · {bulletin.reference} · {bulletin.evidence} · Sem vistoria registrada pelo importador.",
-            competence=bulletin.competence, due=due, total=total, number=bulletin.document_number, doc=bulletin.document_id)
+            competence=bulletin.competence, due=title.due_date, total=total, number=bulletin.document_number,
+            doc=bulletin.document_id, financial=title.status, state="paid" if title.status == "PAID" else "approved")
         for n, key in enumerate(sorted(keys, key=lambda k: lines[k][1]), 1):
             item_id = key[0]
             line_id = uuid5(mid, str(item_id))
@@ -303,7 +397,7 @@ async def verify_history(query, ids, lines, split, fingerprint, bulletin):
 async def main():
     from app.infrastructure.database.session import AsyncSessionLocal, engine
 
-    parser = argparse.ArgumentParser(description="Reconcilia boletins históricos com despesas já pagas.")
+    parser = argparse.ArgumentParser(description="Reconcilia boletins históricos com despesas pagas ou em aberto.")
     parser.add_argument("file", type=Path)
     parser.add_argument("--operator", required=True)
     parser.add_argument("--apply", type=UUID, help="Para gravar, informe o UUID do contrato conferido na prévia.")

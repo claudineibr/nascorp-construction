@@ -195,6 +195,14 @@ class SubcontractRepository:
             .group_by(ConstructionSubcontractPayable.contract_id))
         return dict(rows.all())
 
+    async def provisional_bulletins(self, company_id, contract_id):
+        link = ConstructionSubcontractPayable
+        rows = await self.session.execute(select(link.document_snapshot["reference"].as_string(), link.amount)
+            .where(link.company_id == company_id, link.contract_id == contract_id, link.status == "ACTIVE",
+                link.document_snapshot["kind"].as_string() == "PROVISIONAL", *scope_conditions(link, self.scope))
+            .order_by(link.document_snapshot["reference"].as_string(), link.id))
+        return [{"reference": reference, "amount": str(amount)} for reference, amount in rows]
+
     async def active_global_payable(self, company_id, payable_document_id):
         return await self.session.scalar(select(ConstructionSubcontractPayable).where(
             ConstructionSubcontractPayable.company_id == company_id,

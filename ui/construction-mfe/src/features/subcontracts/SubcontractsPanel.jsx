@@ -572,6 +572,22 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
                 )}
               </section>
             ) : <section className={styles.block}>
+              {Number(draft.provisional_amount) > 0 && (
+                <>
+                  <dl className={styles.financialSummary}>
+                    <div><dt>Saldo dos serviços a medir</dt><dd>{money(draft.unmeasured_amount)}</dd></div>
+                    <div><dt>Abatimento provisório</dt><dd>{money(draft.provisional_amount)}</dd></div>
+                    <div><dt>Saldo financeiro</dt><dd>{money(draft.remaining_amount)}</dd></div>
+                  </dl>
+                  <p className={styles.guide} role="note">
+                    <strong>{draft.provisional_bulletins?.map((item) =>
+                      item.reference + " (" + money(item.amount) + ")").join(" · ")}</strong>
+                    <br />
+                    Estes títulos já reduzem o saldo financeiro. Encaminhe as planilhas para detalhar as quantidades
+                    por serviço sem lançar outra medição ou título.
+                  </p>
+                </>
+              )}
               <SubcontractItemsTable
                 key={draft.id ?? "new"}
                 bridge={bridge}
