@@ -121,6 +121,7 @@ import { UnitContractPanel } from "./features/unitContracts/UnitContractPanel.js
 import { UnitTermPanel } from "./features/unitContracts/UnitTermPanel.jsx"
 import { ContractTemplateField } from "./features/unitContracts/ContractTemplateField.jsx"
 import { ContractMeasureItems } from "./features/subcontracts/ContractMeasureItems.jsx"
+import { formatSheetQuantity, sheetLabel } from "./features/subcontracts/SubcontractItemsTable.jsx"
 import { MeasurementFinancialPanel } from "./features/subcontracts/MeasurementFinancialPanel.jsx"
 import { useProjectGeocoding } from "./features/useProjectGeocoding.js"
 import { resolveConstructionBridge } from "./bridge/constructionBridge.js"
@@ -11560,11 +11561,11 @@ function MeasurementItemRow({
       <tr>
         <td>{item.sequenceNumber}</td>
         <td>
-          <strong>{serviceName ?? item.description}</strong>
+          <strong>{sheetLabel(serviceName ?? item.description)}</strong>
           <div className={styles.rowSecondaryText}>
             {[
-              serviceName && item.description !== serviceName ? item.description : null,
-              item.productDescription || (item.subcontractItemId ? "item do contrato" : null),
+              serviceName && item.description !== serviceName ? sheetLabel(item.description) : null,
+              item.productDescription,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -11574,7 +11575,14 @@ function MeasurementItemRow({
           {item.startDate ? formatDate(item.startDate) : "-"}
           <div className={styles.rowSecondaryText}>{item.endDate ? `Concluído em ${formatDate(item.endDate)}` : isLocked ? "Término não informado" : "Término pendente"}</div>
         </td>
-        <td>{formatMoney(item.amount)}</td>
+        <td>
+          {formatMoney(item.amount)}
+          {item.subcontractItemId && item.quantity != null && (
+            <div className={styles.rowSecondaryText}>
+              {formatSheetQuantity(item.quantity)}{item.contractSnapshot?.unit_of_measure && ` ${item.contractSnapshot.unit_of_measure}`}
+            </div>
+          )}
+        </td>
         <td>
           <span className={styles.statusPill}>
             {itemStatusLabel[item.inspectionStatus] ?? item.inspectionStatus}

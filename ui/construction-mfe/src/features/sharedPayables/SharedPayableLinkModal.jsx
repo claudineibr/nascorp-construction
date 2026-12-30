@@ -335,6 +335,7 @@ export function SharedPayableLinkModal({ bridge, projectId, initialPayable = nul
                 selected={selected}
                 onSelectedChange={setSelected}
                 onRowsLoaded={contract ? rememberNets : null}
+                selectedTotal={contract && !globalContract && creating ? selectedTotal : null}
                 disabled={saving}
               />
               {contract && !globalContract && !creating ? (

@@ -747,7 +747,6 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         conditions = [
             ConstructionMeasurement.company_id == company_id,
             ConstructionMeasurement.project_id == project_id,
-            ConstructionMeasurement.status == ConstructionMeasurementStatus.APPROVED,
             *scope_conditions(ConstructionMeasurement, self.scope),
         ]
         if subcontract_id is not None:
@@ -773,8 +772,12 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
                 amount == 0,
             ])
         if payable_document_id is None:
+            conditions.append(ConstructionMeasurement.status == ConstructionMeasurementStatus.APPROVED)
             conditions.append(ConstructionMeasurement.external_accounts_payable_id.is_(None))
         else:
+            conditions.append(ConstructionMeasurement.status.in_([
+                ConstructionMeasurementStatus.APPROVED, ConstructionMeasurementStatus.PAID,
+            ]))
             conditions.append(ConstructionMeasurement.external_accounts_payable_id == payable_document_id)
             conditions.append(ConstructionMeasurement.external_accounts_payable_shared.is_(True))
         if supplier_person_id is not None:

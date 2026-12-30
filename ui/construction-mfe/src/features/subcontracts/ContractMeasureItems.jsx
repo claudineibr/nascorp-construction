@@ -192,7 +192,7 @@ export function ContractMeasureItems({
                 <th>Un.</th>
                 <th>Preço / un.</th>
                 <th>Nesta medição</th>
-                <th>Saldo do contrato</th>
+                <th>Disponível para adicionar</th>
                 <th>Qtd. executada*</th>
                 <th>Valor</th>
               </tr>
