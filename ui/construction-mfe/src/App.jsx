@@ -2287,6 +2287,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setIsProjectModalOpen(true)
   }
 
+  const canEditProject = bridge?.canUpdate?.("construction_projects") ?? true
   const openEditProject = (project) => {
     if (!personSummaries.length) {
       void loadPersonSummaries()
@@ -5144,7 +5145,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                 {ProjectDiarySummary && <ProjectDiarySummary
                   key={`${companyId}-${selectedProject.id}-${diaryView.revision}`} projectId={selectedProject.id}
                   responsiblesLabel={PROJECT_RESPONSIBLES_LABEL} onOpen={() => openProjectDiary()}
-                  onRegister={() => openProjectDiary({ startRegister: true })} />}
+                  onRegister={() => openProjectDiary({ startRegister: true })}
+                  onEditResponsibles={canEditProject ? () => openEditProject(selectedProject) : undefined} />}
                 <OverviewPanel budgetControl={budgetControl}
                   selectedProject={selectedProject}
                   units={units}
@@ -5173,7 +5175,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
               }
               renderContent={(renderActions) => <ProjectDiary
                 key={`${companyId}-${selectedProject.id}-${diaryView.revision}`} projectId={selectedProject.id}
-                phaseId={diaryView.phaseId} startRegister={diaryView.startRegister} renderActions={renderActions} />}
+                phaseId={diaryView.phaseId} startRegister={diaryView.startRegister} renderActions={renderActions}
+                responsiblesLabel={PROJECT_RESPONSIBLES_LABEL}
+                onEditResponsibles={canEditProject ? () => openEditProject(selectedProject) : undefined} />}
             />
           ) : null}
 
