@@ -759,7 +759,6 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         conditions = [
             ConstructionMeasurement.company_id == company_id,
             ConstructionMeasurement.project_id == project_id,
-            ConstructionMeasurement.status == ConstructionMeasurementStatus.APPROVED,
             *scope_conditions(ConstructionMeasurement, self.scope),
         ]
         if subcontract_id is not None:
@@ -785,8 +784,12 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
                 amount == 0,
             ])
         if payable_document_id is None:
+            conditions.append(ConstructionMeasurement.status == ConstructionMeasurementStatus.APPROVED)
             conditions.append(ConstructionMeasurement.external_accounts_payable_id.is_(None))
         else:
+            conditions.append(ConstructionMeasurement.status.in_([
+                ConstructionMeasurementStatus.APPROVED, ConstructionMeasurementStatus.PAID,
+            ]))
             conditions.append(ConstructionMeasurement.external_accounts_payable_id == payable_document_id)
             conditions.append(ConstructionMeasurement.external_accounts_payable_shared.is_(True))
         if supplier_person_id is not None:
@@ -1552,6 +1555,44 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         for item in items:
             item.service_template_name = names.get(item.service_template_id)
 
+    @staticmethod
+    def _same_measurement_service(service_template_id, description):
+        return (
+            ConstructionMeasurementItem.service_template_id == service_template_id
+            if service_template_id is not None
+            else and_(
+                ConstructionMeasurementItem.service_template_id.is_(None),
+                func.lower(func.trim(ConstructionMeasurementItem.description)) == description.strip().lower(),
+            )
+        )
+
+    async def recent_service_amounts(self, measurement, service_template_id, description):
+        item = ConstructionMeasurementItem
+        order = ConstructionMeasurement
+        rows = await self.session.scalars(
+            select(item.amount)
+            .join(order, order.id == item.measurement_id)
+            .where(
+                order.company_id == measurement.company_id,
+                order.project_id == measurement.project_id,
+                order.subcontract_id == measurement.subcontract_id,
+                order.id != measurement.id,
+                order.status.in_([ConstructionMeasurementStatus.APPROVED, ConstructionMeasurementStatus.PAID]),
+                order.reversal_pending.is_(False),
+                order.deleted_at.is_(None),
+                item.company_id == measurement.company_id,
+                item.deleted_at.is_(None),
+                item.subcontract_item_id.is_(None),
+                item.amount > 0,
+                self._same_measurement_service(service_template_id, description),
+                *scope_conditions(order, self.scope),
+                *scope_conditions(item, self.scope),
+            )
+            .order_by(order.competence_date.desc().nulls_last(), item.created_at.desc(), item.id.desc())
+            .limit(20)
+        )
+        return rows.all()
+
     async def find_unit_order_with_service(
         self,
         *,
@@ -1561,14 +1602,7 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
         service_template_id: UUID | None,
         description: str,
     ) -> ConstructionMeasurement | None:
-        same_service = (
-            ConstructionMeasurementItem.service_template_id == service_template_id
-            if service_template_id is not None
-            else and_(
-                ConstructionMeasurementItem.service_template_id.is_(None),
-                func.lower(func.trim(ConstructionMeasurementItem.description)) == description.strip().lower(),
-            )
-        )
+        same_service = self._same_measurement_service(service_template_id, description)
         return await self.session.scalar(
             select(ConstructionMeasurement)
             .join(ConstructionMeasurementItem, ConstructionMeasurementItem.measurement_id == ConstructionMeasurement.id)

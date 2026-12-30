@@ -35,6 +35,7 @@ export function ZeroValueOrders({
   selected,
   onSelectedChange,
   onRowsLoaded = null,
+  selectedTotal = null,
   reloadKey = 0,
   disabled = false,
   readOnly = false,
@@ -222,6 +223,7 @@ export function ZeroValueOrders({
       {!readOnly && <div className={styles.selectionBar}>
         <span>
           <strong>{selected.size}</strong> OS marcada(s) · {result.total} no filtro
+          {selectedTotal != null && <strong role="status"> · Líquido selecionado {money(selectedTotal)}</strong>}
         </span>
         <span className={styles.rowActions}>
           {contractMode ? null : (
@@ -254,7 +256,8 @@ export function ZeroValueOrders({
           <p className={styles.empty}>Buscando OS...</p>
         ) : !result.items.length ? (
           <p className={styles.empty}>
-            {contractMode ? "Nenhuma medição aprovada do contrato sem título neste filtro." : "Nenhuma OS sem valor neste filtro."}
+            {readOnly ? "Nenhuma OS vinculada ao título neste filtro."
+              : contractMode ? "Nenhuma medição aprovada do contrato sem título neste filtro." : "Nenhuma OS sem valor neste filtro."}
           </p>
         ) : (
           <table className={styles.table}>
@@ -274,7 +277,7 @@ export function ZeroValueOrders({
                 <th>Bloco</th>
                 {contractMode ? <th>Competência</th> : null}
                 <th>Vencimento</th>
-                {contractMode ? <th>Líquido</th> : null}
+                {(contractMode || readOnly) && <th>Líquido</th>}
                 <th>Descrição</th>
               </tr>
             </thead>
@@ -301,7 +304,7 @@ export function ZeroValueOrders({
                   <td>{row.blockName || "-"}</td>
                   {contractMode ? <td>{day(row.competenceDate)}</td> : null}
                   <td>{day(row.dueDate)}</td>
-                  {contractMode ? <td>{money(row.netAmount)}</td> : null}
+                  {(contractMode || readOnly) && <td>{row.netAmount == null ? "—" : money(row.netAmount)}</td>}
                   <td>{row.description || "-"}</td>
                 </tr>
               ))}

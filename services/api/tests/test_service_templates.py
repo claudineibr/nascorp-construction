@@ -26,6 +26,7 @@ from app.infrastructure.database.models import (
 )
 from app.schemas.construction import (
     ConstructionMeasurementItemCreate,
+    ConstructionMeasurementItemUpdate,
     ConstructionServiceTemplateCreate,
     ConstructionServiceTemplateItemInput,
     ConstructionServiceTemplateReplace,
@@ -391,6 +392,68 @@ async def test_item_without_description_or_template_is_refused() -> None:
         )
 
     assert error.value.error_code == "CONSTRUCTION_MEASUREMENT_ITEM_DESCRIPTION_REQUIRED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", ["260120.26", "2601.26"])
+async def test_service_amount_matching_date_needs_its_own_confirmation(amount):
+    service, company_id = build_service()
+    measurement = await build_measurement_scenario(service=service, company_id=company_id)
+    request = ConstructionMeasurementItemCreate(
+        description="Armaduras", start_date=date(2026, 1, 26), amount=Decimal(amount), confirm_unit_duplicate=True,
+    )
+    with pytest.raises(ConstructionInvalidValueError) as warning:
+        await service.create_measurement_item(company_id=company_id, measurement_id=measurement.id, request=request)
+    assert warning.value.error_code == "CONSTRUCTION_MEASUREMENT_UNUSUAL_AMOUNT"
+    assert "26/01/2026" in warning.value.message
+    assert not service.repository.measurement_items
+    item = await service.create_measurement_item(
+        company_id=company_id, measurement_id=measurement.id,
+        request=request.model_copy(update={"confirm_unusual_amount": True}),
+    )
+    assert item.amount == Decimal(amount)
+
+
+@pytest.mark.asyncio
+async def test_period_change_can_reveal_a_date_typed_as_amount_and_be_corrected_together():
+    service, company_id = build_service()
+    measurement = await build_measurement_scenario(service=service, company_id=company_id)
+    item = await service.create_measurement_item(
+        company_id=company_id, measurement_id=measurement.id,
+        request=ConstructionMeasurementItemCreate(description="Serviço", amount=Decimal("260120.26")),
+    )
+    request = ConstructionMeasurementItemUpdate(start_date=date(2026, 1, 26))
+    with pytest.raises(ConstructionInvalidValueError) as warning:
+        await service.update_measurement_item(company_id=company_id, item_id=item.id, request=request)
+    assert warning.value.error_code == "CONSTRUCTION_MEASUREMENT_UNUSUAL_AMOUNT"
+    assert item.start_date is None
+    updated = await service.update_measurement_item(
+        company_id=company_id, item_id=item.id, request=request.model_copy(update={"amount": Decimal("250.00")}),
+    )
+    assert updated.start_date == date(2026, 1, 26)
+    assert updated.amount == measurement.net_amount == Decimal("250.00")
+
+
+@pytest.mark.asyncio
+async def test_unusual_service_amount_uses_median_and_requires_five_samples():
+    service, company_id = build_service()
+    measurement = await build_measurement_scenario(service=service, company_id=company_id)
+    service.repository.service_amounts = [Decimal("100")] * 4
+    item = await service.create_measurement_item(
+        company_id=company_id, measurement_id=measurement.id,
+        request=ConstructionMeasurementItemCreate(description="Pintura", amount=Decimal("350")),
+    )
+    service.repository.service_amounts.append(Decimal("9000"))
+    request = ConstructionMeasurementItemUpdate(amount=Decimal("300"))
+    with pytest.raises(ConstructionInvalidValueError) as warning:
+        await service.update_measurement_item(company_id=company_id, item_id=item.id, request=request)
+    assert warning.value.error_code == "CONSTRUCTION_MEASUREMENT_UNUSUAL_AMOUNT"
+    assert "R$ 100,00" in warning.value.message
+    assert item.amount == Decimal("350")
+    updated = await service.update_measurement_item(
+        company_id=company_id, item_id=item.id, request=request.model_copy(update={"amount": Decimal("299.99")}),
+    )
+    assert updated.amount == Decimal("299.99")
 
 
 @pytest.mark.asyncio

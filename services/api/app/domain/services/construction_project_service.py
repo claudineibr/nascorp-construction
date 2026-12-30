@@ -6,6 +6,7 @@ import logging
 import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from statistics import median
 from typing import Any, ClassVar, Protocol
 from uuid import UUID, uuid4
 
@@ -3608,6 +3609,12 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_MEASUREMENT_ITEM_END_DATE_BLOCKED",
             )
 
+        if contract_item is None:
+            await self._check_service_amount(
+                measurement, item.amount, item.service_template_id, item.description, item.start_date, item.end_date,
+                confirmed=request.confirm_unusual_amount,
+            )
+
         await self.repository.add(item)
         await self.repository.flush()
 
@@ -3668,6 +3675,42 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                     message=f"O serviço {service_name} já faz parte desta medição.",
                     error_code="CONSTRUCTION_MEASUREMENT_ITEM_DUPLICATE_SERVICE",
                 )
+
+    async def _check_service_amount(
+        self, measurement, amount, service_template_id, description, start_date, end_date, *, confirmed, check_history=True,
+    ):
+        if not amount or amount <= 0:
+            return
+        dates = (
+            ("início", start_date), ("término", end_date),
+            ("competência", measurement.competence_date), ("vencimento", measurement.due_date),
+        )
+        warnings = []
+        cents = int(amount * 100)
+        for label, day in dates:
+            if day and cents in (int(day.strftime("%d%m%Y")), int(day.strftime("%d%m%y"))):
+                warnings.append(f"Os dígitos coincidem com a data de {label} ({day:%d/%m/%Y}). Confira se digitou uma data no campo de valor.")
+                break
+        if check_history:
+            history = await self.repository.recent_service_amounts(measurement, service_template_id, description)
+            if len(history) >= 5:
+                typical = median(history)
+                if amount >= 3 * typical:
+                    warnings.append(
+                        f"A mediana dos últimos {len(history)} lançamentos deste serviço é {_brl(typical)}. "
+                        "O valor informado é pelo menos o triplo da mediana."
+                    )
+        if not warnings:
+            return
+        _logger.info(
+            f"[measurement] unusual_amount: company_id={measurement.company_id} measurement_id={measurement.id} "
+            f"service_template_id={service_template_id} amount={amount} confirmed={confirmed}"
+        )
+        if not confirmed:
+            raise ConstructionInvalidValueError(
+                message="\n".join([f"Valor informado de {_brl(amount)}", " ".join(description.split())[:100], *warnings]),
+                error_code="CONSTRUCTION_MEASUREMENT_UNUSUAL_AMOUNT",
+            )
 
     async def _warn_unit_service_duplicate(self, *, company_id, measurement, service_template, description) -> None:
         if not measurement.unit_id:
@@ -3740,6 +3783,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
 
         updates = request.model_dump(exclude_unset=True)
         confirm_unit_duplicate = updates.pop("confirm_unit_duplicate", False)
+        confirm_amount = updates.pop("confirm_unusual_amount", False)
         if updates.get("inspector_person_id") != item.inspector_person_id:
             await self._require_company_people(
                 company_id=company_id,
@@ -3797,6 +3841,15 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         if "amount" in updates and updates["amount"] is not None:
             updates["amount"] = updates["amount"].quantize(Decimal("0.01"))
 
+        amount_changed = any(k in updates and updates[k] != getattr(item, k) for k in ("amount", "description"))
+        period_changed = any(k in updates and updates[k] != getattr(item, k) for k in ("start_date", "end_date"))
+        if not item.subcontract_item_id and (amount_changed or period_changed):
+            await self._check_service_amount(
+                measurement, updates.get("amount", item.amount), item.service_template_id,
+                updates.get("description", item.description), updates.get("start_date", item.start_date),
+                updates.get("end_date", item.end_date), confirmed=confirm_amount, check_history=amount_changed,
+            )
+
         self._apply_updates(entity=item, updates=updates)
         if getattr(measurement, "subcontract_id", None):
             await SubcontractService(self).bind_item(measurement, item, item.subcontract_item_id, item.quantity)
@@ -3805,6 +3858,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         if "end_date" in updates and item.end_date is not None:
             await self._assert_every_inspection_is_approved(item=item)
 
+        if "amount" in updates:
+            await self.repository.flush()
         await self._sync_measurement_amounts_from_items(measurement=measurement)
         await self.repository.commit()
         return await self.get_measurement_item(company_id=company_id, item_id=item.id)

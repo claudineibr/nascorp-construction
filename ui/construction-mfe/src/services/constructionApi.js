@@ -704,6 +704,7 @@ const toMeasurementItemPayload = (itemData = {}) => ({
   end_date: toNullableString(itemData.endDate),
   inspector_person_id: toNullableString(itemData.inspectorPersonId),
   ...(itemData.confirmUnitDuplicate ? { confirm_unit_duplicate: true } : {}),
+  ...(itemData.confirmUnusualAmount ? { confirm_unusual_amount: true } : {}),
 })
 
 const toSalePaymentSourcePayload = (paymentSource = {}) => ({
@@ -2175,12 +2176,17 @@ export async function updateConstructionMeasurementItem({ bridge, itemId, itemDa
   return toMeasurementItemView(payload)
 }
 
-export async function updateConstructionMeasurementItemPeriod({ bridge, itemId, startDate, endDate }) {
+export async function updateConstructionMeasurementItemPeriod({ bridge, itemId, startDate, endDate, amount, confirmUnusualAmount }) {
   const payload = await requestJson({
     bridge,
     path: `/v1/construction/measurement-items/${itemId}`,
     method: "PATCH",
-    body: { start_date: toNullableString(startDate), end_date: toNullableString(endDate) },
+    body: {
+      ...(startDate !== undefined ? { start_date: toNullableString(startDate) } : {}),
+      ...(endDate !== undefined ? { end_date: toNullableString(endDate) } : {}),
+      ...(amount !== undefined ? { amount: toNullableNumber(amount) } : {}),
+      ...(confirmUnusualAmount ? { confirm_unusual_amount: true } : {}),
+    },
   })
   return toMeasurementItemView(payload)
 }
