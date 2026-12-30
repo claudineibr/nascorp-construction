@@ -477,6 +477,9 @@ class FakeConstructionRepository:
             key=lambda item: item.sequence_number,
         )
 
+    async def recent_service_amounts(self, measurement, service_template_id, description):
+        return getattr(self, "service_amounts", [])
+
     async def find_unit_order_with_service(
         self, *, company_id, unit_id, exclude_measurement_id, service_template_id, description
     ):

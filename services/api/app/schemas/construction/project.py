@@ -1132,6 +1132,7 @@ class ConstructionMeasurementItemCreate(BaseModel):
     end_date: date | None = None
     inspector_person_id: UUID | None = None
     confirm_unit_duplicate: bool = False
+    confirm_unusual_amount: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def validate_contract_quantity(self):
@@ -1151,6 +1152,7 @@ class ConstructionMeasurementItemUpdate(BaseModel):
     end_date: date | None = None
     inspector_person_id: UUID | None = None
     confirm_unit_duplicate: bool = False
+    confirm_unusual_amount: bool = Field(default=False, strict=True)
     # `inspection_status` saiu de propósito: é derivado das linhas da FVS, e
     # deixar o cliente escrevê-lo anularia o bloqueio de fechamento inteiro.
 

@@ -2425,6 +2425,21 @@
 }
 .measurementSummary .metricValue { font-size: 1rem; }
 .measurementSummary .metricHint { grid-column: 1 / -1; }
+.amountWarning {
+  display: grid;
+  max-width: 28rem;
+  overflow-wrap: anywhere;
+  gap: 0.25rem;
+}
+.amountWarning strong {
+  font-size: 1.125rem;
+  color: var(--color-text);
+}
+.amountWarning > span + span {
+  margin-top: 0.5rem;
+  color: var(--color-text);
+}
+
 .measurementPeriod {
   box-sizing: border-box;
   display: grid;
@@ -2433,6 +2448,7 @@
   align-items: end;
   min-width: 0;
 }
+.periodWithAmount { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
 .measurementPeriod > p { grid-column: 1 / -1; margin: 0; }
 .measurementPeriod input { box-sizing: border-box; min-width: 0; width: 100%; }
 @media (width <= 760px) {

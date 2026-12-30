@@ -253,7 +253,6 @@ const projectTypeOptions = [
   { value: "industrial", label: "Industrial" },
 ]
 
-
 const blockStatusOptions = [
   { value: "active", label: "Ativo" },
   { value: "inactive", label: "Inativo" },
@@ -1718,7 +1717,6 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     })
     return () => { active = false }
   }, [activeProjectId, bridge, budgetKey, contractWork, mayReadBudget, projectDetailTab, viewMode])
-
 
   const selectedUnit = useMemo(
     () => units.find((unit) => unit.id === activeUnitId) ?? null,
@@ -4104,6 +4102,32 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     }
   }
 
+  const saveMeasurementItemWithChecks = async (save, confirmations = {}) => {
+    try {
+      await save(confirmations)
+      return true
+    } catch (error) {
+      const amountAlert = error?.errorCode === "CONSTRUCTION_MEASUREMENT_UNUSUAL_AMOUNT"
+      const duplicate = error?.errorCode === "CONSTRUCTION_MEASUREMENT_ITEM_DUPLICATE_IN_UNIT"
+      const flag = amountAlert ? "confirmUnusualAmount" : "confirmUnitDuplicate"
+      if ((!amountAlert && !duplicate) || confirmations[flag]) throw error
+
+      const confirmed = await new Promise((resolve) => {
+        setConfirmRequest({
+          title: amountAlert ? "Confira o valor do serviço" : "Serviço já lançado nesta unidade",
+          message: amountAlert ? <MeasurementAmountWarning message={error.message} /> : error.message,
+          confirmLabel: amountAlert ? "Confirmar valor" : "Incluir mesmo assim",
+          cancelLabel: amountAlert ? "Revisar" : "Cancelar",
+          danger: false,
+          run: async () => resolve(true),
+          onCancel: () => resolve(false),
+        })
+      })
+      if (!confirmed) return false
+      return saveMeasurementItemWithChecks(save, { ...confirmations, [flag]: true })
+    }
+  }
+
   const handleCreateMeasurementItem = async (itemForm) => {
     if (!itemsTargetMeasurement) {
       return false
@@ -4120,43 +4144,23 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     }
 
     const targetMeasurement = itemsTargetMeasurement
-    const attempt = async (confirmUnitDuplicate) => {
-      try {
-        await createConstructionMeasurementItem({
-          bridge,
-          measurementId: targetMeasurement.id,
-          itemData: { ...itemForm, confirmUnitDuplicate },
-        })
-        bridge?.feedback?.success?.("Item de serviço adicionado.")
-        await loadMeasurementItems(targetMeasurement.id)
-        await loadMeasurements()
-        return { created: true }
-      } catch (requestError) {
-        if (!confirmUnitDuplicate && requestError?.errorCode === "CONSTRUCTION_MEASUREMENT_ITEM_DUPLICATE_IN_UNIT") {
-          return { confirmMessage: requestError.message }
-        }
-        bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível adicionar o item de serviço.")
-        return { created: false }
-      }
-    }
-
     setSavingMeasurementItem(true)
     try {
-      let result = await attempt(false)
-      if (result.confirmMessage) {
-        const confirmed = await new Promise((resolve) => {
-          setConfirmRequest({
-            title: "Serviço já lançado nesta unidade",
-            message: result.confirmMessage,
-            confirmLabel: "Incluir mesmo assim",
-            danger: false,
-            run: async () => resolve(true),
-            onCancel: () => resolve(false),
-          })
+      const saved = await saveMeasurementItemWithChecks((confirmations) =>
+        createConstructionMeasurementItem({
+          bridge,
+          measurementId: targetMeasurement.id,
+          itemData: { ...itemForm, ...confirmations },
         })
-        result = confirmed ? await attempt(true) : { created: false }
-      }
-      return result.created === true
+      )
+      if (!saved) return false
+      bridge?.feedback?.success?.("Item de serviço adicionado.")
+      await loadMeasurementItems(targetMeasurement.id)
+      await loadMeasurements()
+      return true
+    } catch (requestError) {
+      bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível adicionar o item de serviço.")
+      return false
     } finally {
       setSavingMeasurementItem(false)
     }
@@ -4166,13 +4170,18 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     if (!itemsTargetMeasurement || savingMeasurementItem) return false
     setSavingMeasurementItem(true)
     try {
-      await updateConstructionMeasurementItemPeriod({ bridge, itemId: item.id, ...period })
+      const saved = await saveMeasurementItemWithChecks((confirmations) =>
+        updateConstructionMeasurementItemPeriod({ bridge, itemId: item.id, ...period, ...confirmations })
+      )
+      if (!saved) return false
       await loadMeasurementItems(itemsTargetMeasurement.id)
       await loadMeasurements()
-      bridge?.feedback?.success?.(period.endDate ? "Conclusão do serviço registrada." : "Período do serviço atualizado.")
+      bridge?.feedback?.success?.(period.amount !== undefined
+        ? "Serviço atualizado e total da medição recalculado."
+        : period.endDate ? "Conclusão do serviço registrada." : "Período do serviço atualizado.")
       return true
     } catch (requestError) {
-      bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível atualizar o período do serviço.")
+      bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível atualizar o serviço.")
       return false
     } finally {
       setSavingMeasurementItem(false)
@@ -5562,6 +5571,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           title={confirmRequest.title}
           message={confirmRequest.message}
           confirmLabel={confirmRequest.confirmLabel}
+          cancelLabel={confirmRequest.cancelLabel}
           danger={confirmRequest.danger !== false}
           loading={confirmRunning}
           onCancel={() => {
@@ -11491,19 +11501,40 @@ function MeasurementItemsPanel({
   )
 }
 
+function MeasurementAmountWarning({ message }) {
+  const [value, service, ...warnings] = message.split("\n")
+  return (
+    <span className={styles.amountWarning}>
+      <strong>{value}</strong>
+      {service && <span>{sheetLabel(service)}</span>}
+      {warnings.map((warning) => <span key={warning}>{warning}</span>)}
+    </span>
+  )
+}
+
 function MeasurementItemPeriod({ item, saving, readOnly, onSave }) {
   const [startDate, setStartDate] = useState(item.startDate?.slice(0, 10) ?? "")
   const [endDate, setEndDate] = useState(item.endDate?.slice(0, 10) ?? "")
+  const [amount, setAmount] = useState(formatCurrencyFromNumber(item.amount))
+  const manualAmount = !item.subcontractItemId && Number(item.amount) > 0
+  const amountChanged = manualAmount && amount !== formatCurrencyFromNumber(item.amount)
+  const periodChanged = startDate !== (item.startDate?.slice(0, 10) ?? "") || endDate !== (item.endDate?.slice(0, 10) ?? "")
   const canConclude = Boolean(item.inspections?.length) && !countPendingLines(item.inspections) && !countBlockingLines(item.inspections)
   useEffect(() => {
     setStartDate(item.startDate?.slice(0, 10) ?? "")
     setEndDate(item.endDate?.slice(0, 10) ?? "")
-  }, [item.startDate, item.endDate])
+    setAmount(formatCurrencyFromNumber(item.amount))
+  }, [item.startDate, item.endDate, item.amount])
   if (readOnly) return null
-  return <form className={styles.measurementPeriod} onSubmit={async (event) => {
+  return <form className={`${styles.measurementPeriod} ${manualAmount ? styles.periodWithAmount : ""}`} onSubmit={async (event) => {
     event.preventDefault()
-    await onSave(item, { startDate, endDate })
+    await onSave(item, { ...(periodChanged ? { startDate, endDate } : {}), ...(amountChanged ? { amount } : {}) })
   }}>
+    {manualAmount && <label className={styles.filterControl}>
+      <span>Valor do serviço*</span>
+      <input type="text" inputMode="decimal" placeholder="0,00" required disabled={saving} value={amount}
+        onChange={(event) => setAmount(formatCurrencyInput(event.target.value))} />
+    </label>}
     <label className={styles.filterControl}>
       <span>Início da execução <InfoTip floating insideLabel label="Sobre o início do serviço">Data real em que o serviço começou. Não pode estar no futuro nem ser posterior ao término.</InfoTip></span>
       <input type="date" value={startDate} disabled={saving} onChange={(event) => setStartDate(event.target.value)} />
@@ -11514,8 +11545,9 @@ function MeasurementItemPeriod({ item, saving, readOnly, onSave }) {
         onChange={(event) => setEndDate(event.target.value)} />
     </label>
     <button type="submit" className={styles.primaryButton}
-      disabled={saving || (Boolean(endDate) && !canConclude) || (startDate === (item.startDate?.slice(0, 10) ?? "") && endDate === (item.endDate?.slice(0, 10) ?? ""))}>
-      {saving ? "Salvando..." : endDate ? "Salvar conclusão" : "Salvar início"}
+      disabled={saving || (periodChanged && Boolean(endDate) && !canConclude) || (!periodChanged && !amountChanged)
+        || (amountChanged && parseCurrencyFormValue(amount) <= 0)}>
+      {saving ? "Salvando..." : amountChanged ? "Salvar alterações" : endDate ? "Salvar conclusão" : "Salvar início"}
     </button>
     {!canConclude && <p className={styles.metricHint}>Conclua as verificações pendentes e reinspeções da FVS para liberar o término.</p>}
   </form>
@@ -11579,7 +11611,7 @@ function MeasurementItemRow({
           {formatMoney(item.amount)}
           {item.subcontractItemId && item.quantity != null && (
             <div className={styles.rowSecondaryText}>
-              {formatSheetQuantity(item.quantity)}{item.contractSnapshot?.unit_of_measure && ` ${item.contractSnapshot.unit_of_measure}`}
+              {formatSheetQuantity(item.quantity)}{item.contractSnapshot?.unit_of_measure && `\u00a0${item.contractSnapshot.unit_of_measure}`}
             </div>
           )}
         </td>
