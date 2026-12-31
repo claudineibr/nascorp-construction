@@ -89,7 +89,7 @@ export function ContractMeasurementFields({
         if (phaseId && phases.some((phase) => phase.id === phaseId && phase.status !== "cancelled")) {
           onChange("schedulePhaseId", phaseId);
         }
-        onChange("selectedService", service?.label ?? "");
+        onChange("selectedService", service?.id ?? "");
       }
       onChange("supplierPersonId", row.supplier_person_id);
       onChange("contractPricingMode", row.pricing_mode);

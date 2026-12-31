@@ -28,7 +28,10 @@ def item_warnings(items, phase, previous, usage, units, unit_id):
         raise ConstructionInvalidValueError(message="A etapa foi cancelada. Selecione uma etapa válida.")
     if any((phase.planned_start_date and item.start_date < phase.planned_start_date)
            or (phase.planned_end_date and item.end_date > phase.planned_end_date) for item in items):
-        warnings.append("Há execução fora do período planejado para a etapa.")
+        start = phase.planned_start_date.strftime("%d/%m/%Y") if phase.planned_start_date else None
+        end = phase.planned_end_date.strftime("%d/%m/%Y") if phase.planned_end_date else None
+        period = f"de {start} a {end}" if start and end else f"a partir de {start}" if start else f"até {end}"
+        warnings.append(f"Há execução fora do período planejado para a etapa ({period}).")
     for item in items:
         key = item.subcontract_item_id
         name = item.description[:80]

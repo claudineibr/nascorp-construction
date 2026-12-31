@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDownToLine, Plus } from "lucide-react";
+import { ArrowDownToLine, Plus, Search } from "lucide-react";
 import { InfoTip } from "../../components/InfoTip";
 import { PersonPicker } from "../../components/PersonPicker";
 import { subcontractRequest } from "../../services/constructionApi";
@@ -32,7 +32,8 @@ export function ContractMeasureItems({
   const [error, setError] = useState("");
   const [quantities, setQuantities] = useState({});
   const [inspectorPersonId, setInspectorPersonId] = useState("");
-  const [search, setSearch] = useState(measurement.selectedService ?? "");
+  const [selected, setSelected] = useState(measurement.selectedService ?? "");
+  const [search, setSearch] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -103,7 +104,7 @@ export function ContractMeasureItems({
   const term = search.trim().toLowerCase();
   const matching = rows.filter((row) => row.matches);
   const scope = matching.length && !showAll ? matching : rows;
-  const visible = term
+  const visible = selected ? rows.filter(({ item }) => item.id === selected) : term
     ? scope.filter(({ item, serviceName }) =>
         `${serviceName ?? ""} ${item.description}`.toLowerCase().includes(term),
       )
@@ -129,7 +130,10 @@ export function ContractMeasureItems({
         inspectorPersonId,
       })),
     );
-    if (created) setQuantities({});
+    if (created) {
+      setQuantities({});
+      setSelected("");
+    }
   };
   return (
     <>
@@ -157,10 +161,11 @@ export function ContractMeasureItems({
         />
       </div>
       <div className={guide.actions}>
-        {matching.length > 0 ? <>
+        {selected ? <button type="button" className={appStyles.secondaryButton} disabled={saving}
+          onClick={() => setSelected("")}>Ver todos os serviços da etapa</button> : matching.length > 0 ? <>
           <label>
             <input type="checkbox" checked={!showAll} onChange={() => setShowAll(!showAll)} />
-            Itens da etapa {phase.sequenceOrder} e sugestões pelo prefixo ({matching.length})
+            Itens da etapa {phase?.sequenceOrder} e sugestões pelo prefixo ({matching.length})
           </label>
           {unitIndex >= 0 && <button type="button" className={appStyles.secondaryButton}
             disabled={saving || !suggested.length} onClick={applySuggestions}>
@@ -168,8 +173,9 @@ export function ContractMeasureItems({
           </button>}
         </> : <span className={guide.warning}>{rows.length ? "Sem correspondência pelo prefixo. Confira a etapa dos itens antigos." : "Não há itens contratados para esta etapa."}</span>}
       </div>
-      {rows.length > 8 && (
+      {!selected && rows.length > 8 && (
         <label className={styles.searchField}>
+          <Search size={16} aria-hidden="true" />
           <input
             type="search"
             aria-label="Buscar serviço do contrato"

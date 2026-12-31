@@ -3986,7 +3986,18 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       setMeasurementItemsError(null)
       try {
         const result = await listConstructionMeasurementItems({ bridge, measurementId })
-        if (requestId === measurementItemsRequest.current) setMeasurementItems(result.items)
+        if (requestId !== measurementItemsRequest.current) return
+        setMeasurementItems(result.items)
+        const checks = result.items.flatMap((item) => item.inspections ?? [])
+        const counts = {
+          itemsCount: result.items.length,
+          pendingInspectionsCount: checks.filter((line) => line.status === "pending").length +
+            result.items.filter((item) => !item.inspections?.length).length,
+          failedInspectionsCount: checks.filter((line) => line.status === "non_compliant").length,
+          openOccurrencesCount: result.items.flatMap((item) => item.occurrences ?? []).filter((row) => row.status === "open").length,
+        }
+        setMeasurements((current) => current.map((row) =>
+          row.id === measurementId && row.status === "draft" ? { ...row, ...counts } : row))
       } catch (requestError) {
         if (requestId !== measurementItemsRequest.current) return
         setMeasurementItems([])
@@ -5863,10 +5874,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   loading={loadingMeasurementItems}
                   error={measurementItemsError}
                   saving={savingMeasurementItem}
-                  onRetry={() => Promise.all([
-                    loadMeasurementItems(itemsTargetMeasurement.id),
-                    loadMeasurements(),
-                  ])}
+                  onRetry={() => {
+                    if (contractWork) setProjectDetailRevision((value) => value + 1)
+                    return Promise.all([loadMeasurementItems(itemsTargetMeasurement.id), loadMeasurements()])
+                  }}
                   onCreateItem={handleCreateMeasurementItem}
                   onCreateContractItems={handleCreateContractMeasurementItems}
                   onSavePeriod={handleSaveMeasurementItemPeriod}
@@ -11515,7 +11526,7 @@ function MeasurementItemsPanel({
           {measurement.executionReview?.reason && (
             <div className={styles.card}>
               <strong>Justificativa da exceção</strong>
-              {measurement.executionReview.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+              {measurement.executionReview.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
               <p>{measurement.executionReview.reason}</p>
             </div>
           )}

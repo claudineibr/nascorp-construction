@@ -6804,8 +6804,13 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             if project.development_type == "CONTRACT_WORK":
                 unfinished, remaining = await SubcontractService(self).repository.phase_pending(phase)
                 if unfinished or remaining:
+                    pending = []
+                    if unfinished:
+                        pending.append("1 medição em andamento" if unfinished == 1 else f"{unfinished} medições em andamento")
+                    if remaining:
+                        pending.append("1 item com saldo" if remaining == 1 else f"{remaining} itens com saldo")
                     raise ConstructionInvalidValueError(
-                        message=f"Há {unfinished} medição(ões) em andamento e {remaining} item(ns) com saldo na etapa. "
+                        message=f"Esta etapa tem {' e '.join(pending)}. "
                                 "Concluir o avanço físico mesmo assim? Os saldos financeiros serão preservados.",
                         error_code="CONSTRUCTION_PHASE_PENDING",
                     )
