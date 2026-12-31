@@ -50,3 +50,10 @@ export function budgetSuggestion(item, lines) {
     (label === searchKey(line.label) || (code && code === (number(line.element) || number(line.label)))))
   return matches.length === 1 ? matches[0] : null
 }
+
+export function pendingBudget(budget) {
+  const realized = Number(budget?.unassigned_realized ?? 0)
+  const committed = Number(budget?.unassigned_commitments ?? 0)
+  const phases = (budget?.phases ?? []).filter((row) => row.phase_id && Number(row.excess) > 0)
+  return { phases, realized, committed, unassigned: realized + committed }
+}

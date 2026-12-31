@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { canCreateContractPayable, canLinkPayable, newMeasurementPayablePath, openContractPayable } from "./measurementActions"
-import { pendingMeasurements } from "./measurementSuggestions"
+import { money } from "./sharedPayables/SharedPayableLinkModal"
+import { pendingBudget, pendingMeasurements } from "./measurementSuggestions"
 import page from "../App.module.css"
 import styles from "./MeasurementDraftNotice.module.css"
 
@@ -9,7 +10,7 @@ export function ProjectPending({ bridge, projectId, companyId, units, rows, onOp
   const groups = pendingMeasurements(rows, companyId, projectId)
   const canBudget = bridge.canRead?.("construction_budget") && bridge.canRead?.("construction_schedule")
   const checks = budget?.execution_checks ?? []
-  const phases = (budget?.phases ?? []).filter((row) => Number(row.excess) > 0)
+  const { phases, realized, committed, unassigned } = pendingBudget(budget)
   const options = [
     ["drafts", "Rascunhos", groups.drafts.length],
     ["inspections", "FVS e ocorrências", groups.inspections.length],
@@ -18,6 +19,7 @@ export function ProjectPending({ bridge, projectId, companyId, units, rows, onOp
     ["payment", "Aprovadas sem título", groups.payment.length],
     ["budget", "Alertas da empreitada", checks.length],
     ["phases", "Etapas acima da verba", phases.length],
+    ["unassigned", "Sem etapa", (realized > 0 || committed > 0) && money(unassigned)],
   ].filter(([, , count]) => count)
   if (!options.length) return null
   const unitCodes = new Map(units.filter((row) => row.projectId === projectId).map((row) => [row.id, row.code]))
@@ -60,11 +62,16 @@ export function ProjectPending({ bridge, projectId, companyId, units, rows, onOp
         </li>
       })}
       {selected === "budget" && checks.map((check, index) => <li key={index}>{check}</li>)}
-      {selected === "phases" && phases.map((row) => <li key={row.phase_id}>{row.label}</li>)}
+      {selected === "phases" && phases.map((row) =>
+        <li key={row.phase_id}>{row.label} · {money(row.excess)} acima da verba</li>)}
+      {selected === "unassigned" && <li><div>
+        <strong>Realizado {money(realized)} · Comprometido {money(committed)}</strong>
+        <span>Esses valores já entram no total da obra. No orçamento, use “Conferir sem etapa” para localizar os documentos.</span>
+      </div></li>}
     </ul>}
     {selected === "budget" && bridge.canRead?.("construction_measurements") &&
       <button className={page.secondaryButton} type="button" onClick={onContracts}>Conferir empreitada</button>}
-    {selected === "phases" && canBudget && bridge.navigate &&
+    {["phases", "unassigned"].includes(selected) && canBudget && bridge.navigate &&
       <button className={page.secondaryButton} type="button"
         onClick={() => bridge.navigate("/construction-budgets?project=" + projectId)}>Conferir orçamento</button>}
   </section>

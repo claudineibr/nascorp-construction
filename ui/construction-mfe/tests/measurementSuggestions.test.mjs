@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { suggestedDueDate, serviceOptions, pendingMeasurements, budgetSuggestion } from "../src/features/measurementSuggestions.js"
+import { suggestedDueDate, serviceOptions, pendingMeasurements, budgetSuggestion, pendingBudget } from "../src/features/measurementSuggestions.js"
 
 test("prazo corrido usa calendário e respeita ausência de configuração", () => {
   assert.equal(suggestedDueDate("2026-12-31", 1), "2027-01-01")
@@ -33,4 +33,15 @@ test("pendências não cruzam obras ou empresas nem oferecem título duplicado",
     { status: "submitted", executionReview: { warnings: ["repetição"] } }].map(x => ({ ...base, ...x }))], "A", "P")
   assert.deepEqual(result.payment, [base])
   for (const group of Object.values(result)) assert.equal(group.length, 1)
+})
+
+test("valores sem etapa não representam excesso de uma etapa do cronograma", () => {
+  const phase = { phase_id: "A", excess: "10" }
+  const pending = pendingBudget({
+    unassigned_commitments: "147769.00", unassigned_realized: "779245.22",
+    phases: [phase, { phase_id: null, excess: "927014.22" }, { phase_id: "B", excess: "0.00" }],
+  })
+  assert.deepEqual(pending.phases, [phase])
+  assert.equal(pending.unassigned, 927014.22)
+  assert.equal(pendingBudget(null).unassigned, 0)
 })
