@@ -45,6 +45,7 @@ class SubcontractService:
             "supplier_person_id": row.supplier_person_id, "valid_from": row.valid_from, "valid_to": row.valid_to,
             "status": row.status, "retention_rate": str(row.retention_rate), "escrow_rate": str(row.escrow_rate),
             "escrow_due_date": row.escrow_due_date, "released_version": row.released_version, "notes": row.notes,
+            "payment_term_days": row.payment_term_days,
             "closure_reason": row.closure_reason, "pricing_mode": row.pricing_mode,
             "global_amount": str(row.global_amount) if row.global_amount is not None else None}
 
@@ -80,12 +81,14 @@ class SubcontractService:
         return {"total_amount": str(money(row.global_amount)), "committed_amount": str(committed),
             "remaining_amount": str(money(row.global_amount - committed))}
 
-    async def list(self, company_id, project_id):
+    async def list(self, company_id, project_id, *, for_measurement=False):
         rows = await self.repository.list(company_id, project_id)
         totals = await self.repository.item_totals(company_id, [row.id for row in rows])
         paid = await self.repository.global_paid_totals(company_id, [row.id for row in rows if row.pricing_mode in {"ITEMIZED", "GLOBAL"}])
         measured = await self.repository.measured_totals(company_id, [row.id for row in rows if row.pricing_mode == "MEASURED"])
-        return [{**self.header(row), **(self.measured_amounts(row, measured) if row.pricing_mode == "MEASURED"
+        options = await self.repository.measurement_options(company_id, project_id) if for_measurement else {}
+        return [{**self.header(row), **({"services": options.get(row.id, [])} if for_measurement else {}),
+                 **(self.measured_amounts(row, measured) if row.pricing_mode == "MEASURED"
             else self.amounts(row, totals, paid))} for row in rows]
 
     async def detail(self, company_id, contract_id, version_id=None, unit_id=None):
@@ -114,7 +117,12 @@ class SubcontractService:
         measured = await self.repository.measured_totals(company_id, [row.id]) if row.pricing_mode == "MEASURED" else {}
         bulletins = await self.repository.provisional_bulletins(company_id, row.id) if (
             row.pricing_mode == "ITEMIZED" and paid.get(row.id)) else []
-        return {**self.header(row), **({"provisional_bulletins": bulletins} if bulletins else {}), "items": [{"id": item.id, "sequence_number": item.sequence_number,
+        review = None
+        if row.status == "RELEASED" and row.released_version and row.pricing_mode == "ITEMIZED":
+            version = await self.repository.version(company_id, contract_id, row.released_version)
+            if version:
+                review = version.sheet.get("budget_review")
+        return {**self.header(row), **({"budget_review": review} if review else {}), **({"provisional_bulletins": bulletins} if bulletins else {}), "items": [{"id": item.id, "sequence_number": item.sequence_number,
             "schedule_phase_id": item.schedule_phase_id, "budget_id": item.budget_id,
             "budget_line_id": item.budget_line_id, "posted_phase_id": posted.get(item.id),
             "product_id": item.product_id, "service_template_id": item.service_template_id,
@@ -245,6 +253,8 @@ class SubcontractService:
                 self.fail("Descrição e unidade do item são obrigatórias.")
             money(item.quantity * (item.material_unit_price + item.labor_unit_price))
             item.active = True
+        if "payment_term_days" in request.model_fields_set:
+            row.payment_term_days = request.payment_term_days
         for field in ("code", "title", "supplier_person_id", "valid_from", "valid_to", "retention_rate", "escrow_rate", "escrow_due_date", "notes", "pricing_mode"):
             setattr(row, field, getattr(request, field))
         row.global_amount = request.global_amount if request.pricing_mode in {"GLOBAL", "MEASURED"} else None
@@ -277,7 +287,39 @@ class SubcontractService:
                     project_id, service_id)
                 self.fail(f"O serviço {template.name} não está na lista de serviços da obra.")
 
-    async def release(self, company_id, contract_id, actor_user_id, authorization=None):
+    @classmethod
+    def review_budget(cls, active, budget_id, lines, reason):
+        if not budget_id:
+            return None
+        totals = {}
+        for item in active:
+            line_id = str(item["budget_line_id"])
+            line = lines.get(line_id)
+            price = Decimal(item["material_unit_price"]) + Decimal(item["labor_unit_price"])
+            historical = bool(Decimal(item["consumed_quantity"]))
+            if not historical and (price or item["budget_line_id"]):
+                if not line or item["budget_id"] != budget_id or not item["schedule_phase_id"]:
+                    cls.fail(f"Vincule o item {item['sequence_number']} ao orçamento vigente antes de liberar.")
+                if line.get("phase_id") != str(item["schedule_phase_id"]):
+                    cls.fail(f"Confira a etapa do item {item['sequence_number']} no orçamento vigente.")
+                if cls.unit_key(line["unit"]) != cls.unit_key(item["unit_of_measure"]):
+                    cls.fail(f"Confira a unidade do item {item['sequence_number']} no orçamento vigente.")
+            if line and item["budget_id"] == budget_id:
+                totals[line_id] = totals.get(line_id, Decimal(0)) + Decimal(item["quantity"]) * price
+        over = [key for key, total in totals.items() if money(total) > money(Decimal(str(lines[key]["total"])))]
+        if not over:
+            return None
+        text = (reason or "").strip()
+        if len(text) < 15:
+            names = ", ".join(lines[key]["label"][:70] for key in over[:3])
+            raise ConstructionDomainError(
+                message=f"{len(over)} serviço(s) acima da verba do orçamento. Confira {names}. "
+                        "Corrija a planilha ou informe a justificativa para liberar.",
+                error_code="CONSTRUCTION_BUDGET_REVIEW_REQUIRED",
+            )
+        return {"reason": text, "lines": over, "budget_id": str(budget_id)}
+
+    async def release(self, company_id, contract_id, actor_user_id, authorization=None, reason=None):
         row = await self.get(company_id, contract_id, True)
         if row.status != "DRAFT":
             self.fail("Somente uma planilha em preparação pode ser liberada.")
@@ -299,7 +341,16 @@ class SubcontractService:
             detail.pop("provisional_bulletins", None)
         if active:
             linked = {item["budget_id"] for item in active if item["budget_id"] and not Decimal(item["consumed_quantity"])}
-            if linked:
+            project = await self.projects.get_project(company_id=company_id, project_id=row.project_id)
+            if project.development_type == "CONTRACT_WORK":
+                budget_id, lines = await self.projects.erp_client.current_budget(company_id, row.project_id, authorization)
+                if linked and not budget_id:
+                    self.fail("O orçamento vinculado não está mais vigente. Confira a planilha.")
+                review = self.review_budget(active, budget_id, lines, reason)
+                if review:
+                    detail["budget_review"] = review
+                    _logger.info(f"[subcontract] budget_review: company={company_id} contract={contract_id} actor={actor_user_id}")
+            elif linked:
                 await self.projects.erp_client.active_budget_lines(company_id, row.project_id, next(iter(linked)), authorization)
             phases = {phase.id: phase.status for phase in await self.projects.repository.list_schedule_phases(
                 company_id=company_id, project_id=row.project_id)}

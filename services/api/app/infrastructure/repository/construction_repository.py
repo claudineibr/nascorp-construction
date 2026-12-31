@@ -695,7 +695,46 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
             )
             .order_by(ConstructionMeasurement.created_at.desc())
         )
-        return list(result.scalars().all())
+        rows = list(result.scalars().all())
+        active = {m.id: m for m in rows if m.status in ("draft", "submitted", "in_approval")}
+        if active:
+            await self._attach_review_counts(company_id, active)
+        return rows
+
+    async def _attach_review_counts(self, company_id, active):
+        item = ConstructionMeasurementItem
+        check = ConstructionMeasurementItemInspection
+        occurrence = ConstructionMeasurementItemOccurrence
+        for measurement in active.values():
+            measurement.items_count = 0
+            measurement.pending_inspections_count = 0
+            measurement.non_compliant_inspections_count = 0
+            measurement.open_occurrences_count = 0
+        query = select(
+            item.measurement_id, item.id,
+            func.count(check.id).label("checks"),
+            func.count(check.id).filter(check.status == ConstructionInspectionStatus.PENDING).label("pending"),
+            func.count(check.id).filter(check.status == ConstructionInspectionStatus.NON_COMPLIANT).label("failed"),
+        ).outerjoin(check, and_(
+            check.measurement_item_id == item.id, check.company_id == company_id, check.deleted_at.is_(None),
+        )).where(
+            item.company_id == company_id, item.deleted_at.is_(None), item.measurement_id.in_(active.keys()),
+            *scope_conditions(item, self.scope),
+        ).group_by(item.measurement_id, item.id)
+        for row in await self.session.execute(query):
+            measurement = active[row.measurement_id]
+            measurement.items_count += 1
+            measurement.pending_inspections_count += row.pending or int(not row.checks)
+            measurement.non_compliant_inspections_count += row.failed
+        query = select(item.measurement_id, func.count(occurrence.id)).join(
+            occurrence, occurrence.measurement_item_id == item.id,
+        ).where(
+            occurrence.company_id == company_id, occurrence.status == ConstructionOccurrenceStatus.OPEN,
+            occurrence.deleted_at.is_(None), item.company_id == company_id, item.deleted_at.is_(None),
+            item.measurement_id.in_(active.keys()), *scope_conditions(item, self.scope),
+        ).group_by(item.measurement_id)
+        for measurement_id, count in await self.session.execute(query):
+            active[measurement_id].open_occurrences_count = count
 
     async def list_measurements_by_ids(
         self,

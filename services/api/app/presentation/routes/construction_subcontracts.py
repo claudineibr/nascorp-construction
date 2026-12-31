@@ -23,12 +23,12 @@ def error(exc):
 
 
 @router.get("/projects/{project_id}/subcontracts")
-async def list_contracts(project_id: UUID,
+async def list_contracts(project_id: UUID, for_measurement: bool = False,
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.READ)),
     service: SubcontractService = Depends(get_subcontracts)):
     try:
         await service.projects.get_project(company_id=ctx.company_id, project_id=project_id)
-        return {"items": await service.list(ctx.company_id, project_id)}
+        return {"items": await service.list(ctx.company_id, project_id, for_measurement=for_measurement)}
     except ConstructionDomainError as exc:
         raise error(exc) from exc
 
@@ -65,11 +65,12 @@ async def update_contract(contract_id: UUID, request: SubcontractRequest, author
 
 
 @router.post("/subcontracts/{contract_id}/release")
-async def release_contract(contract_id: UUID, authorization: str = Header(...),
+async def release_contract(contract_id: UUID, review: SubcontractReasonRequest | None = None, authorization: str = Header(...),
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.UPDATE)),
     service: SubcontractService = Depends(get_subcontracts)):
     try:
-        return await service.release(ctx.company_id, contract_id, ctx.user_id, authorization=authorization)
+        return await service.release(ctx.company_id, contract_id, ctx.user_id, authorization=authorization,
+                                     reason=review.reason if review else None)
     except ConstructionDomainError as exc:
         raise error(exc) from exc
 

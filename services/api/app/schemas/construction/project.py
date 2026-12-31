@@ -767,6 +767,7 @@ class ConstructionSchedulePhaseCreate(BaseModel):
 
 
 class ConstructionSchedulePhaseUpdate(BaseModel):
+    confirm_pending: bool = False
     name: str | None = Field(default=None, min_length=1, max_length=255)
     sequence_order: int | None = Field(default=None, ge=1)
     status: str | None = None
@@ -846,7 +847,12 @@ class ConstructionMeasurementReject(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class MeasurementReviewRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class ConstructionMeasurementResponse(BaseModel):
+    execution_review: dict | None = None
     purpose: Literal["CONTRACT", "SERVICE", "CONTROL"] | None = None
     reversal_pending: bool = False
     retention_details: list[ConstructionMeasurementRetention] = Field(default_factory=list)

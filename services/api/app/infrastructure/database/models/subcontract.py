@@ -21,6 +21,7 @@ class ConstructionSubcontract(SubcontractRecord, Base):
     __table_args__ = (
         UniqueConstraint("company_id", "project_id", "code", name="uq_subcontract_project_code"),
         CheckConstraint("status IN ('DRAFT','RELEASED','CLOSED','CANCELED')", name="ck_subcontract_status"),
+        CheckConstraint("payment_term_days BETWEEN 0 AND 3650", name="ck_subcontract_payment_term"),
         CheckConstraint("valid_to >= valid_from", name="ck_subcontract_dates"),
         CheckConstraint("retention_rate BETWEEN 0 AND 100 AND escrow_rate BETWEEN 0 AND 100", name="ck_subcontract_rates"),
         CheckConstraint("pricing_mode IN ('ITEMIZED','GLOBAL','MEASURED')", name="ck_subcontract_pricing_mode"),
@@ -35,6 +36,7 @@ class ConstructionSubcontract(SubcontractRecord, Base):
     title: Mapped[str] = mapped_column(String(255))
     valid_from: Mapped[date] = mapped_column(Date)
     valid_to: Mapped[date] = mapped_column(Date)
+    payment_term_days: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="DRAFT", server_default="DRAFT")
     retention_rate: Mapped[Decimal] = mapped_column(Numeric(8, 4), default=0, server_default="0")
     escrow_rate: Mapped[Decimal] = mapped_column(Numeric(8, 4), default=0, server_default="0")

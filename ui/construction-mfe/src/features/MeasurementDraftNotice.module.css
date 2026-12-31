@@ -65,3 +65,10 @@
   .notice button { min-height: 40px; width: 100%; }
   .list { padding: 0 0.65rem; }
 }
+
+.groups {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.65rem;
+}

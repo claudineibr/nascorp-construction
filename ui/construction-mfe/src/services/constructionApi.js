@@ -350,6 +350,7 @@ const toMeasurementView = (measurement) => ({
   competenceDate: measurement.competence_date ?? null,
   description: measurement.description ?? "",
   grossAmount: measurement.gross_amount ?? null,
+  executionReview: measurement.execution_review ?? null,
   purpose: measurement.purpose ?? (measurement.subcontract_id ? "CONTRACT" : Number(measurement.gross_amount ?? measurement.measured_amount ?? 0) === 0 ? "CONTROL" : "SERVICE"),
   subcontractId: measurement.subcontract_id ?? null,
   subcontractVersionId: measurement.subcontract_version_id ?? null,
@@ -378,6 +379,7 @@ const toMeasurementView = (measurement) => ({
   itemsTotalAmount: measurement.items_total_amount ?? null,
   itemsCount: measurement.items_count ?? null,
   pendingInspectionsCount: measurement.pending_inspections_count ?? null,
+  failedInspectionsCount: measurement.non_compliant_inspections_count ?? null,
   openOccurrencesCount: measurement.open_occurrences_count ?? null,
   externalAccountsPayableId: measurement.external_accounts_payable_id ?? null,
   externalAccountsPayableShared: Boolean(measurement.external_accounts_payable_shared),
@@ -1095,7 +1097,7 @@ export async function updateConstructionSchedulePhase({ bridge, phaseId, phaseDa
     bridge,
     path: `/v1/construction/schedule-phases/${phaseId}`,
     method: "PATCH",
-    body: toSchedulePhasePayload(phaseData),
+    body: { ...toSchedulePhasePayload(phaseData), ...(phaseData.confirmPending ? { confirm_pending: true } : {}) },
   })
 
   return toSchedulePhaseView(payload)
@@ -2116,11 +2118,12 @@ async function uploadServiceTemplateFiles({ bridge, files, path, revisions = {} 
   }
 }
 
-export async function submitConstructionMeasurement({ bridge, measurementId }) {
+export async function submitConstructionMeasurement({ bridge, measurementId, reason }) {
   const payload = await requestJson({
     bridge,
     path: `/v1/construction/measurements/${measurementId}/submit`,
     method: "POST",
+    ...(reason ? { body: { reason } } : {}),
   })
 
   return toMeasurementView(payload)
@@ -2335,11 +2338,12 @@ export async function updateConstructionMeasurement({ bridge, measurementId, mea
   return toMeasurementView(payload)
 }
 
-export async function approveConstructionMeasurement({ bridge, measurementId }) {
+export async function approveConstructionMeasurement({ bridge, measurementId, reason }) {
   const payload = await requestJson({
     bridge,
     path: `/v1/construction/measurements/${measurementId}/approve`,
     method: "POST",
+    ...(reason ? { body: { reason } } : {}),
   })
 
   return toMeasurementView(payload)

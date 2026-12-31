@@ -22,6 +22,22 @@ from app.schemas.construction.project import ConstructionProjectCoordinates
 logger = logging.getLogger(__name__)
 
 class ErpConstructionClient:
+    async def current_budget(self, company_id, project_id, authorization):
+        headers = {"Authorization": authorization, "X-Company-ID": str(company_id)}
+        try:
+            async with httpx.AsyncClient(base_url=settings.erp_api_url, timeout=14) as client:
+                response = await client.get(f"/v1/construction-budgets/projects/{project_id}", headers=headers)
+                response.raise_for_status()
+                active = response.json()["versions_summary"]["active"]
+                if active is None:
+                    return None, {}
+                budget_id = UUID(active["id"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise ConstructionInvalidValueError(
+                message="Não foi possível conferir o orçamento vigente. Confira a permissão de orçamento e tente novamente."
+            ) from exc
+        return budget_id, await self.active_budget_lines(company_id, project_id, budget_id, authorization)
+
     async def active_budget_lines(self, company_id, project_id, budget_id, authorization):
         headers = {"Authorization": authorization, "X-Company-ID": str(company_id)}
         try:

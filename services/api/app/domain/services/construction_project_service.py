@@ -58,6 +58,7 @@ from app.domain.services.construction_contract_context_service import Constructi
 from app.domain.services.construction_integration_dispatcher import ConstructionIntegrationDispatchResult
 from app.domain.services.construction_service_template_parser import parse_service_template_spreadsheet
 from app.domain.services.subcontract_service import SubcontractService
+from app.domain.services.measurement_review import review_execution
 from app.domain.services.unit_buyer_history_service import UnitBuyerHistoryService
 from app.domain.services.unit_sale_value_audit_service import UnitSaleValueAuditService
 from app.domain.services.unit_transfer_service import UnitTransferService
@@ -3317,17 +3318,19 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         *,
         company_id: UUID,
         measurement_id: UUID,
+        review_reason=None,
         actor_user_id: UUID | None = None,
     ) -> ConstructionMeasurement:
         measurement = await self._get_editable_measurement(company_id=company_id, measurement_id=measurement_id)
         assert_measurement_editable(measurement)
         await self._assert_measurement_references(measurement)
 
-        await self._assert_measurement_inspections_are_approved(
+        checked_items = await self._assert_measurement_inspections_are_approved(
             company_id=company_id,
             measurement_id=measurement_id,
             action_label="enviar",
         )
+        await review_execution(self, measurement, checked_items, review_reason, False)
         await self._sync_measurement_amounts_from_items(measurement=measurement)
         measurement.status = ConstructionMeasurementStatus.SUBMITTED
         measurement.rejection_reason = None
@@ -3384,6 +3387,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         *,
         company_id: UUID,
         measurement_id: UUID,
+        review_reason=None,
         actor_user_id: UUID | None = None,
         actor_can_self_approve: bool = False,
     ) -> ConstructionMeasurement:
@@ -3413,7 +3417,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_MEASUREMENT_MUST_BE_SUBMITTED",
             )
 
-        await self._assert_measurement_inspections_are_approved(
+        checked_items = await self._assert_measurement_inspections_are_approved(
             company_id=company_id,
             measurement_id=measurement_id,
             action_label="aprovar",
@@ -3437,6 +3441,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 actor_user_id,
             )
 
+        await review_execution(self, measurement, checked_items, review_reason, True)
         await self._sync_measurement_amounts_from_items(measurement=measurement)
         if getattr(measurement, "subcontract_id", None):
             await SubcontractService(self).consume(measurement)
@@ -5400,7 +5405,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         company_id: UUID,
         measurement_id: UUID,
         action_label: str,
-    ) -> None:
+    ):
         items = await self.repository.list_measurement_items(
             company_id=company_id,
             measurement_id=measurement_id,
@@ -5445,6 +5450,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 ),
                 error_code="CONSTRUCTION_MEASUREMENT_INSPECTIONS_PENDING",
             )
+
+        return items
 
     @staticmethod
     def _sum_installment_sources(*, payment_sources: list[dict[str, Any]]) -> Decimal:
@@ -6791,7 +6798,17 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         request: ConstructionSchedulePhaseUpdate,
     ) -> ConstructionSchedulePhase:
         phase = await self._get_schedule_phase(company_id=company_id, phase_id=phase_id)
-        updates = request.model_dump(exclude_unset=True)
+        updates = request.model_dump(exclude_unset=True, exclude={"confirm_pending"})
+        if updates.get("status") == "completed" and phase.status != "completed" and not request.confirm_pending:
+            project = await self.get_project(company_id=company_id, project_id=phase.project_id)
+            if project.development_type == "CONTRACT_WORK":
+                unfinished, remaining = await SubcontractService(self).repository.phase_pending(phase)
+                if unfinished or remaining:
+                    raise ConstructionInvalidValueError(
+                        message=f"Há {unfinished} medição(ões) em andamento e {remaining} item(ns) com saldo na etapa. "
+                                "Concluir o avanço físico mesmo assim? Os saldos financeiros serão preservados.",
+                        error_code="CONSTRUCTION_PHASE_PENDING",
+                    )
         next_status = updates.get("status")
         if next_status is not None:
             self._ensure_known_value(value=next_status, allowed_values=SCHEDULE_PHASE_STATUSES, field_name="status")

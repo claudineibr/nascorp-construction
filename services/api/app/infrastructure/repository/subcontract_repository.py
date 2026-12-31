@@ -1,4 +1,4 @@
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 
 from app.infrastructure.database.models import ConstructionMeasurement, ConstructionMeasurementItem, ConstructionServiceTemplate, ConstructionUnit
 from app.infrastructure.database.models.subcontract import ConstructionSubcontract, ConstructionSubcontractItem, ConstructionSubcontractVersion, ConstructionSubcontractConsumption, ConstructionSubcontractDirectBill, ConstructionSubcontractDeduction, ConstructionSubcontractPayable
@@ -43,6 +43,61 @@ class SubcontractRepository:
         return (await self.session.scalars(select(ConstructionSubcontract).where(
             ConstructionSubcontract.company_id == company_id, ConstructionSubcontract.project_id == project_id,
             ConstructionSubcontract.deleted_at.is_(None), *scope_conditions(ConstructionSubcontract, self.scope)).order_by(ConstructionSubcontract.code))).all()
+
+    async def measurement_options(self, company_id, project_id):
+        c, i = ConstructionSubcontract, ConstructionSubcontractItem
+        rows = await self.session.execute(
+            select(c.id, i.id, i.description, i.schedule_phase_id).join(c, c.id == i.contract_id).where(
+                c.company_id == company_id, i.company_id == company_id, c.project_id == project_id,
+                c.deleted_at.is_(None), c.status == "RELEASED", c.pricing_mode == "ITEMIZED",
+                i.active.is_(True), i.quantity > i.consumed_quantity,
+                *scope_conditions(c, self.scope), *scope_conditions(i, self.scope),
+            ).order_by(c.code, i.sequence_number)
+        )
+        result = {}
+        for contract_id, item_id, description, phase in rows:
+            result.setdefault(contract_id, []).append({"id": item_id, "label": description, "phase": phase})
+        return result
+
+    async def previous_services(self, measurement):
+        m, i = ConstructionMeasurement, ConstructionMeasurementItem
+        rows = await self.session.execute(
+            select(i.subcontract_item_id, i.service_template_id, i.description, m.code)
+            .join(m, m.id == i.measurement_id).where(
+                m.id != measurement.id, m.company_id == measurement.company_id, i.company_id == measurement.company_id,
+                m.project_id == measurement.project_id, m.unit_id == measurement.unit_id,
+                m.deleted_at.is_(None), i.deleted_at.is_(None), m.status.in_(("submitted", "in_approval", "approved", "paid")),
+                *scope_conditions(m, self.scope), *scope_conditions(i, self.scope),
+            ).order_by(m.created_at)
+        )
+        return rows.all()
+
+    async def phase_pending(self, phase):
+        m, c, i = ConstructionMeasurement, ConstructionSubcontract, ConstructionSubcontractItem
+        unfinished = await self.session.scalar(select(func.count()).select_from(m).where(
+            m.company_id == phase.company_id, m.project_id == phase.project_id, m.schedule_phase_id == phase.id,
+            m.deleted_at.is_(None), m.status.in_(("draft", "submitted", "in_approval")),
+            *scope_conditions(m, self.scope),
+        ))
+        remaining = await self.session.scalar(select(func.count()).select_from(i).join(c, c.id == i.contract_id).where(
+            c.company_id == phase.company_id, c.project_id == phase.project_id, c.deleted_at.is_(None),
+            i.company_id == phase.company_id, c.status == "RELEASED", i.active.is_(True),
+            i.schedule_phase_id == phase.id, i.quantity > i.consumed_quantity, *scope_conditions(c, self.scope),
+        ))
+        return unfinished, remaining
+
+    async def matching_contracts(self, measurement, template_ids, descriptions):
+        c, i = ConstructionSubcontract, ConstructionSubcontractItem
+        rows = await self.session.execute(
+            select(i.service_template_id, c.code).join(c, c.id == i.contract_id).where(
+                c.company_id == measurement.company_id, i.company_id == measurement.company_id,
+                c.project_id == measurement.project_id, c.status == "RELEASED", c.deleted_at.is_(None),
+                c.pricing_mode == "ITEMIZED", i.active.is_(True),
+                or_(i.service_template_id.in_(template_ids), func.lower(func.trim(i.description)).in_(descriptions)),
+                *scope_conditions(c, self.scope), *scope_conditions(i, self.scope),
+            ).distinct().order_by(c.code)
+        )
+        return rows.all()
 
     async def unit_consumption(self, company_id, contract_id, project_id, unit_id):
         usage = ConstructionSubcontractConsumption

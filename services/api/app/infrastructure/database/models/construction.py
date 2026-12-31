@@ -351,6 +351,7 @@ class ConstructionSchedulePhase(Base):
 
 
 class ConstructionMeasurement(PreservedHistory, Base):
+    execution_review: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     purpose: Mapped[str | None] = mapped_column(String(20), nullable=True)
     __tablename__ = "construction_measurements"
     __table_args__ = (

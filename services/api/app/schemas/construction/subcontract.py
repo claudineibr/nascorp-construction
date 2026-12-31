@@ -22,6 +22,7 @@ class SubcontractItemRequest(BaseModel):
 
 
 class SubcontractRequest(BaseModel):
+    payment_term_days: int | None = Field(default=None, ge=0, le=3650)
     code: str = Field(min_length=1, max_length=50)
     title: str = Field(min_length=1, max_length=255)
     supplier_person_id: UUID

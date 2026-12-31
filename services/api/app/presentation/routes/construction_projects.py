@@ -91,6 +91,7 @@ from app.schemas.construction import (
     ConstructionMeasurementItemUpdate,
     ConstructionMeasurementListResponse,
     ConstructionMeasurementReject,
+    MeasurementReviewRequest,
     ConstructionMeasurementResponse,
     ConstructionMeasurementUpdate,
     ConstructionSchedulePhaseCreate,
@@ -906,6 +907,7 @@ async def update_measurement(
 @router.post("/measurements/{measurement_id}/approve", response_model=ConstructionMeasurementResponse)
 async def approve_measurement(
     measurement_id: UUID,
+    review: MeasurementReviewRequest | None = None,
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.UPDATE)),
     service: ConstructionProjectService = Depends(get_project_service),
 ) -> ConstructionMeasurementResponse:
@@ -914,6 +916,7 @@ async def approve_measurement(
             company_id=ctx.company_id,
             measurement_id=measurement_id,
             actor_user_id=ctx.user_id,
+            **({"review_reason": review.reason} if review else {}),
             actor_can_self_approve=ctx.can(
                 feature=ConstructionFeature.MEASUREMENT_SELF_APPROVAL,
                 action=PermissionAction.UPDATE,
@@ -1150,6 +1153,7 @@ async def reject_measurement(
 @router.post("/measurements/{measurement_id}/submit", response_model=ConstructionMeasurementResponse)
 async def submit_measurement(
     measurement_id: UUID,
+    review: MeasurementReviewRequest | None = None,
     ctx: ConstructionContext = Depends(require_permission(ConstructionFeature.MEASUREMENTS, PermissionAction.UPDATE)),
     service: ConstructionProjectService = Depends(get_project_service),
 ) -> ConstructionMeasurementResponse:
@@ -1158,6 +1162,7 @@ async def submit_measurement(
             company_id=ctx.company_id,
             measurement_id=measurement_id,
             actor_user_id=ctx.user_id,
+            **({"review_reason": review.reason} if review else {}),
         )
         return await _build_measurement_response(service=service, ctx=ctx, measurement=measurement)
     except ConstructionDomainError as exc:

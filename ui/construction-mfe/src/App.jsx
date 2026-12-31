@@ -38,6 +38,7 @@ import { commissionStatusLabel } from "./features/unitCommissions.js"
 import { BankRepassBatches, UnitBankRepasses } from "./features/BankRepasses.jsx"
 import { CostAbcReport } from "./features/CostAbcReport.jsx"
 import { UnitFinancialSummary } from "./features/UnitFinancialSummary.jsx"
+import { ProjectPending } from "./features/ProjectPending.jsx"
 import { MeasurementDraftNotice } from "./features/MeasurementDraftNotice.jsx"
 import { ProjectSummaryDashboard } from "./features/ProjectSummaryDashboard.jsx"
 import { brazilTodayISO, setBusinessTimezone, formatBusinessDate } from "./utils/brazilDate.js"
@@ -2702,8 +2703,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setSchedulePhaseForm((currentPhaseForm) => ({ ...currentPhaseForm, [field]: value }))
   }
 
-  const handleSchedulePhaseSubmit = async (event) => {
-    event.preventDefault()
+  const handleSchedulePhaseSubmit = async (event, confirmPending = false) => {
+    event?.preventDefault()
 
     const validationError = requiredScheduleFieldError(schedulePhaseForm)
     if (validationError) {
@@ -2729,7 +2730,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         await updateConstructionSchedulePhase({
           bridge,
           phaseId: editingPhaseId,
-          phaseData: schedulePhaseForm,
+          phaseData: { ...schedulePhaseForm, confirmPending },
         })
         bridge?.feedback?.success?.("Fase atualizada com sucesso.")
       }
@@ -2737,6 +2738,16 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       closeScheduleModal()
       await loadSchedulePhases()
     } catch (requestError) {
+      if (requestError?.errorCode === "CONSTRUCTION_PHASE_PENDING") {
+        setConfirmRequest({
+          title: "Conferir pendências da etapa",
+          message: requestError.message,
+          confirmLabel: "Concluir etapa",
+          danger: false,
+          run: () => handleSchedulePhaseSubmit(null, true),
+        })
+        return
+      }
       bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível salvar a fase.")
     } finally {
       setSubmittingSchedule(false)
@@ -4325,7 +4336,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
   const handleVerifyInspection = async (inspection, { status, comment, inspectorPersonId, openOccurrence }) => {
     setSavingMeasurementItem(true)
     try {
-      const updated = await verifyConstructionMeasurementInspection({
+      await verifyConstructionMeasurementInspection({
         bridge,
         inspectionId: inspection.id,
         status,
@@ -4333,9 +4344,6 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         inspectorPersonId,
         openOccurrence,
       })
-      bridge?.feedback?.success?.(
-        updated.roundsCount > 1 ? "Reinspeção registrada." : "Verificação registrada."
-      )
       await loadMeasurementItems(itemsTargetMeasurement.id)
     } catch (requestError) {
       bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível registrar a verificação.")
@@ -4362,7 +4370,6 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           inspectorPersonId,
         })
       }
-      bridge?.feedback?.success?.(`${pending.length} linha(s) marcada(s) como conforme.`)
       await loadMeasurementItems(itemsTargetMeasurement.id)
     } catch (requestError) {
       bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível registrar as verificações.")
@@ -4440,20 +4447,30 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     }
   }
 
-  const handleSubmitMeasurement = async (measurement) => {
+  const [reviewPrompt, setReviewPrompt] = useState(null)
+  useEffect(() => { setReviewPrompt(null) }, [activeProjectId, companyId])
+  const requestReview = (error, measurement, retry) => {
+    if (error?.errorCode !== "CONSTRUCTION_MEASUREMENT_REVIEW_REQUIRED") return false
+    setReviewPrompt({ message: error.message, measurement, retry, companyId, projectId: activeProjectId })
+    return true
+  }
+
+  const handleSubmitMeasurement = async (measurement, reason) => {
     if (submittingMeasurement) return
     setSubmittingMeasurement(true)
     try {
       const result = await listConstructionMeasurementItems({ bridge, measurementId: measurement.id })
-      const blockers = measurementInspectionBlockers(measurement, result.items, units.find((unit) => unit.id === measurement.unitId))
+      const blockers = measurementInspectionBlockers(measurement, result.items,
+        units.find((unit) => unit.id === measurement.unitId), contractWork)
       if (blockers.length) {
         bridge?.feedback?.warning?.(blockers.join(" "))
         return
       }
-      await submitConstructionMeasurement({ bridge, measurementId: measurement.id })
+      await submitConstructionMeasurement({ bridge, measurementId: measurement.id, reason })
       bridge?.feedback?.success?.("Medição enviada para aprovação.")
       await loadMeasurements()
     } catch (requestError) {
+      if (requestReview(requestError, measurement, (text) => handleSubmitMeasurement(measurement, text))) return
       bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível enviar a medição para aprovação.")
     } finally {
       setSubmittingMeasurement(false)
@@ -4550,6 +4567,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setMeasurementForm((currentForm) => ({
       ...currentForm,
       [field]: value,
+      ...(field === "schedulePhaseId" ? { selectedService: "" } : {}),
       ...(field === "retentionsAmount" && currentForm.purpose === "SERVICE" ? {
         netAmount: formatCurrencyFromNumber(Math.max(0,
           parseCurrencyFormValue(currentForm.grossAmount) - parseCurrencyFormValue(value))),
@@ -4588,6 +4606,11 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           projectId: activeProjectId,
           measurementData: {
             ...measurementForm,
+            description: measurementForm.description.trim() || [
+              selectedProject?.code,
+              units.find((row) => row.id === measurementForm.unitId)?.code,
+              schedulePhases.find((row) => row.id === measurementForm.schedulePhaseId)?.name,
+            ].filter(Boolean).join(" · ").slice(0, 1000),
             grossAmount: "0,00",
             retentionsAmount: "0,00",
             netAmount: "0,00",
@@ -4606,7 +4629,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         bridge?.feedback?.warning?.("Reabra a medição para salvar os dados e continuar.")
         return
       }
-      openEditMeasurement(savedMeasurement, "items", measurementModalMode === "create")
+      openEditMeasurement({
+        ...savedMeasurement,
+        selectedService: measurementForm.selectedService,
+      }, "items", measurementModalMode === "create")
       setMeasurements((current) => [savedMeasurement, ...current.filter((row) => row.id !== savedMeasurement.id)])
     } catch (requestError) {
       bridge?.feedback?.error?.(requestError?.message ?? "Não foi possível salvar a medição.")
@@ -4646,20 +4672,25 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     })
   }
 
-  const runApproveMeasurement = async (measurement, submitFirst = false) => {
+  const runApproveMeasurement = async (measurement, submitFirst = false, reason) => {
     if (submittingMeasurement) return
     setSubmittingMeasurement(true)
     let submitted = false
     try {
       if (submitFirst) {
-        await submitConstructionMeasurement({ bridge, measurementId: measurement.id })
+        const sent = await submitConstructionMeasurement({ bridge, measurementId: measurement.id, reason })
+        setItemsTargetMeasurement((current) => current?.id === sent.id ? sent : current)
+        setMeasurements((current) => current.map((row) => row.id === sent.id ? sent : row))
         submitted = true
       }
-      const approved = await approveConstructionMeasurement({ bridge, measurementId: measurement.id })
+      const approved = await approveConstructionMeasurement({ bridge, measurementId: measurement.id, reason })
       setMeasurements((current) => current.map((row) => row.id === approved.id ? approved : row))
       setItemsTargetMeasurement((current) => current?.id === approved.id ? approved : current)
+      if (contractWork) setProjectDetailRevision((value) => value + 1)
       bridge?.feedback?.success?.("Medição aprovada com sucesso.")
     } catch (requestError) {
+      if (requestReview(requestError, measurement, (text) =>
+        runApproveMeasurement(measurement, submitFirst && !submitted, text))) return
       bridge?.feedback?.error?.(submitted
         ? `A medição foi enviada, mas não foi aprovada. ${requestError?.message ?? "Confira as pendências antes de aprovar novamente."}`
         : requestError?.message ?? "Não foi possível aprovar a medição.")
@@ -5164,6 +5195,15 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   responsiblesLabel={PROJECT_RESPONSIBLES_LABEL} onOpen={() => openProjectDiary()}
                   onRegister={() => openProjectDiary({ startRegister: true })}
                   onEditResponsibles={canEditProject ? () => openEditProject(selectedProject) : undefined} />}
+                {contractWork && canReadMeasurements && !measurementError && (
+                  <ProjectPending key={budgetKey} bridge={bridge} companyId={companyId} projectId={activeProjectId}
+                    rows={measurements} units={units} budget={budgetControl} onOpen={openEditMeasurement}
+                    busy={loadingMeasurements || loadingUnits || loadingSchedule}
+                    onRefresh={async () => {
+                      setProjectDetailRevision((value) => value + 1)
+                      await loadMeasurements()
+                    }} onContracts={() => setProjectDetailTab("subcontracts")} />
+                )}
                 <OverviewPanel budgetControl={budgetControl}
                   selectedProject={selectedProject}
                   units={units}
@@ -5791,6 +5831,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                 bridge={bridge}
                 projectId={activeProjectId}
                 mode={measurementModalMode}
+                executionDate={measurementItems.map((item) => item.endDate).filter(Boolean).sort().at(-1)}
                 measurementForm={measurementForm}
                 people={personSummaries}
                 units={units}
@@ -5805,7 +5846,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
             </div>
             <div id="measurement-items-panel" role="tabpanel" aria-labelledby="measurement-items-tab" hidden={measurementTab !== "items"}>
               {itemsTargetMeasurement ? (
-                <MeasurementItemsPanel
+                <MeasurementItemsPanel contractWork={contractWork}
                   key={`${itemsTargetMeasurement.id}:${itemsTargetMeasurement.subcontractId ?? ""}:${measurementPurpose(itemsTargetMeasurement)}`}
                   bridge={bridge}
                   measurement={itemsTargetMeasurement}
@@ -5844,6 +5885,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         </UnitBankSlipDialogFrame>
       ) : null}
 
+      {reviewPrompt && reviewPrompt.companyId === companyId && reviewPrompt.projectId === activeProjectId && (
+        <ExecutionReviewDialog bridge={bridge} prompt={reviewPrompt} onClose={() => setReviewPrompt(null)} />
+      )}
       {rejectMeasurementTarget ? (
         <RejectMeasurementModal
           bridge={bridge}
@@ -9652,6 +9696,7 @@ function MeasurementDetailsForm({
   bridge,
   projectId,
   mode,
+  executionDate,
   measurementForm,
   people,
   units,
@@ -9667,7 +9712,7 @@ function MeasurementDetailsForm({
     <form id="measurement-details-form" ref={formRef} onSubmit={onSubmit}>
       <fieldset className={styles.measurementFields} disabled={loading || readOnly}>
           <ContractMeasurementFields bridge={bridge} projectId={projectId} form={measurementForm}
-            creating={mode === "create"} onChange={onChange} />
+            phases={schedulePhases} executionDate={executionDate} creating={mode === "create"} onChange={onChange} />
           <div className={`${styles.formGrid} ${styles.measurementFormGrid}`}>
             {mode === "edit" && (
               <div className={styles.detailMetaItem}>
@@ -9814,6 +9859,26 @@ function MeasurementDetailsForm({
           </div>
       </fieldset>
     </form>
+  )
+}
+
+function ExecutionReviewDialog({ bridge, prompt, onClose }) {
+  const [text, setText] = useState("")
+  return (
+    <UnitBankSlipDialogFrame bridge={bridge} title={`Conferir ${prompt.measurement.code}`}
+      onClose={onClose} dialogMaxWidth={620}
+      footer={<div className={styles.measurementDialogActions}>
+        <button type="button" className={styles.secondaryButton} onClick={onClose}>Voltar e corrigir</button>
+        <button type="button" className={styles.primaryButton} disabled={text.trim().length < 15}
+          onClick={() => { onClose(); prompt.retry(text.trim()) }}>Justificar e continuar</button>
+      </div>}>
+      <p>{prompt.message}</p>
+      <label className={styles.filterControl}>
+        <span>Justificativa da exceção*</span>
+        <textarea className={styles.textarea} required autoFocus minLength={15} maxLength={500}
+          value={text} onChange={(event) => setText(event.target.value)} />
+      </label>
+    </UnitBankSlipDialogFrame>
   )
 }
 
@@ -11366,6 +11431,7 @@ function SaleUnitModal({
 }
 
 function MeasurementItemsPanel({
+  contractWork,
   units,
   phase,
   bridge,
@@ -11401,7 +11467,7 @@ function MeasurementItemsPanel({
 
   const isLocked = !measurementEditable(measurement) || bridge?.canUpdate?.("construction_measurements") === false
   const controlOnly = measurementPurpose(measurement) === "CONTROL"
-  const blockers = measurementInspectionBlockers(measurement, items, unit)
+  const blockers = measurementInspectionBlockers(measurement, items, unit, contractWork)
   const itemsTotal = items.reduce((total, item) => total + Number(item.amount ?? 0), 0)
   // O que importa agora e o que BLOQUEIA o envio: linha reprovada sem
   // reinspecao aprovada. O pendente vira o numero secundario.
@@ -11446,6 +11512,13 @@ function MeasurementItemsPanel({
             </article>
           </div>
 
+          {measurement.executionReview?.reason && (
+            <div className={styles.card}>
+              <strong>Justificativa da exceção</strong>
+              {measurement.executionReview.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+              <p>{measurement.executionReview.reason}</p>
+            </div>
+          )}
           {!isLocked && !loading && blockers.length > 0 && (
             <div className={styles.card} role="status">
               <strong>Antes de enviar para aprovação</strong>

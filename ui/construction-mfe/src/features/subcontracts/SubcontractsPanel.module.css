@@ -738,3 +738,26 @@
 @media (width <= 760px) {
   .contractBox.measurementPurpose { grid-template-columns: minmax(0, 1fr); }
 }
+
+.serviceLookup, .serviceLookup label {
+  box-sizing: border-box;
+  min-width: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+.serviceLookup input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 0.65rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+.serviceLookup button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  height: auto;
+}

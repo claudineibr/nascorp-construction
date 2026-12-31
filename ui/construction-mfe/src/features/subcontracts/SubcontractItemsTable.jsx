@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Search, Trash2 } from "lucide-react";
+import { budgetSuggestion } from "../measurementSuggestions";
 import { InfoTip } from "../../components/InfoTip";
 import { getProjectBudget, listConstructionServiceTemplates, listConstructionUnitsOfMeasure, getConstructionProductUnit } from "../../services/constructionApi";
 import appStyles from "../../App.module.css";
@@ -366,6 +367,7 @@ function BudgetFields({ items, phases, budget, loadUnits, row, Picker, disabled,
     {item.posted_phase_id && !item.schedule_phase_id ? " · pelas medições aprovadas" : ""}
     {current && ` · ${budgetName(current)}`}</small>;
   if (!phases.length) return <small>Sem etapas disponíveis. Confira o cronograma e seu acesso.</small>;
+  const suggestion = !current && budgetSuggestion(item, budget?.lines);
   const previousQuantity = current ? items.reduce((sum, other) => {
     if (other === item || other.active === false || other.budget_line_id !== current.id || other.budget_id !== budget.id) return sum;
     return sum + Number(quantityDecimal(other.quantity) || 0);
@@ -386,6 +388,11 @@ function BudgetFields({ items, phases, budget, loadUnits, row, Picker, disabled,
       <Picker disabled={!units.length} ariaLabel={`Serviço orçado do item ${index + 1}`} fetcher={fetchLines} value={current || null}
         onChange={choose} renderLabel={budgetName} renderOption={budgetName}
         placeholder="Buscar por código ou descrição" loadOnOpen wrapSelectedLabel preventSubmitOnEnter selectOnEnter />
+      {suggestion && <button type="button" className={appStyles.secondaryButton}
+        onClick={() => onChange(index, { budget_id: budget.id, budget_line_id: suggestion.id,
+          schedule_phase_id: suggestion.phase_id })}>
+        Vincular a {budgetName(suggestion)} · manter quantidades e preços
+      </button>}
       {current && <small>Orçado · {formatSheetQuantity(current.quantity)} {current.unit}. Confira a quantidade contratada.</small>}
       {current && previousQuantity + Number(quantityDecimal(item.quantity)) > Number(current.quantity) &&
         <small role="status" className={styles.warning}>A quantidade ultrapassa a previsão deste serviço. Confira as outras linhas.</small>}
@@ -403,7 +410,7 @@ function BudgetFields({ items, phases, budget, loadUnits, row, Picker, disabled,
           <option key={p.id} value={p.id}>{p.sequenceOrder} · {sheetLabel(p.name)}</option>)}
       </select>
       {budget?.error && <small>Orçamento indisponível. Confira o acesso antes de vincular.</small>}
-      {phaseId && budget?.lines && !current && <small>Sem vínculo com serviço orçado. O custo ficará apenas na etapa.</small>}
+      {phaseId && budget?.lines && !current && <small>Sem serviço orçado. Confira o vínculo antes de liberar.</small>}
     </label>
   </div>;
 }

@@ -41,11 +41,11 @@ export const openContractPayable = (bridge, { projectId, subcontractId, supplier
   })
 }
 
-export const newMeasurementPayablePath = (measurement) =>
+export const newMeasurementPayablePath = (measurement, tab = "units") =>
   "/accounts-payable/new?" +
   new URLSearchParams({
     measurement_id: measurement.id,
-    return_to: "/construction?" + new URLSearchParams({ project_id: measurement.projectId, tab: "units" }),
+    return_to: "/construction?" + new URLSearchParams({ project_id: measurement.projectId, tab }),
   })
 
 const PAYABLE_STATUS_LABELS = {

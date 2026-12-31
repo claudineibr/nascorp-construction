@@ -88,6 +88,8 @@ const sheetPayload = (draft) => {
         ? plain(draft[key]) : draft[key] ?? "",
     ]),
   );
+  body.payment_term_days = draft.payment_term_days === "" || draft.payment_term_days == null
+    ? null : Number(draft.payment_term_days);
   body.escrow_due_date = draft.escrow_due_date || null;
   body.pricing_mode = draft.pricing_mode ?? "ITEMIZED";
   body.global_amount = body.pricing_mode !== "ITEMIZED" ? currencyDecimal(draft.global_amount) : null;
@@ -196,6 +198,7 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
   const [services, setServices] = useState({ items: [], restricted: false });
   const [closure, setClosure] = useState(null);
   const [reason, setReason] = useState("");
+  const [budgetReview, setBudgetReview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const alive = useRef(true);
@@ -281,6 +284,10 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
       return result ?? true;
     } catch (failure) {
       if (!alive.current) return null;
+      if (failure.errorCode === "CONSTRUCTION_BUDGET_REVIEW_REQUIRED") {
+        setBudgetReview({ message: failure.message, reason: "" });
+        return null;
+      }
       if (bridge.feedback?.error) {
         bridge.feedback.error(failure.message);
       } else {
@@ -427,6 +434,19 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
             </div>
           </header>
           <StatusGuide draft={draft} blocker={releaseBlocker} />
+          {draft.budget_review?.reason && <p>Justificativa da verba excedida · {draft.budget_review.reason}</p>}
+          {budgetReview && <Dialog title="Conferir orçamento" busy={busy} onClose={() => setBudgetReview(null)}>
+            <p>{budgetReview.message}</p>
+            <label>Justificativa para superar a verba*
+              <textarea value={budgetReview.reason} maxLength={1000} required
+                onChange={(e) => setBudgetReview({ ...budgetReview, reason: e.target.value })} />
+            </label>
+            <button type="button" disabled={busy || dirty || budgetReview.reason.trim().length < 15}
+              className={appStyles.primaryButton} onClick={async () => {
+                if (await execute(`/subcontracts/${draft.id}/release`, "POST",
+                  { reason: budgetReview.reason.trim() }, "Versão liberada com justificativa.")) setBudgetReview(null);
+              }}>Justificar e liberar</button>
+          </Dialog>}
           <form className={styles.form} onSubmit={save}>
             <details className={styles.block} open={!draft.id}>
               <summary className={styles.contractDetailsToggle}>Dados do contrato</summary>
@@ -507,6 +527,12 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
                     />
                   </label>
                 )}
+                <label>
+                  Prazo após a competência (dias corridos)
+                  <input type="number" min="0" max="3650" step="1" placeholder="Sem prazo definido"
+                    value={draft.payment_term_days ?? ""}
+                    onChange={(e) => patch({ payment_term_days: e.target.value })} />
+                </label>
                 <label>
                   Retenções tributárias (%)*
                   <input

@@ -32,7 +32,7 @@ export function ContractMeasureItems({
   const [error, setError] = useState("");
   const [quantities, setQuantities] = useState({});
   const [inspectorPersonId, setInspectorPersonId] = useState("");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(measurement.selectedService ?? "");
   const [showAll, setShowAll] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -204,6 +204,13 @@ export function ContractMeasureItems({
                     <strong className={styles.serviceName}>
                       {sheetLabel(item.description)}
                     </strong>
+                    {quantity > 0 && quantity <= available && quantity > suggestion && unitIndex >= 0 && (
+                      <small className={guide.warning} role="status">
+                        Acima da sugestão de {quantityLabel(suggestion)} {item.unit_of_measure}.
+                        Confira a execução. O envio exigirá justificativa em obras de empreitada.
+                      </small>
+                    )}
+                    {approved > 0 && <small>Já medido nesta unidade · {quantityLabel(approved)} {item.unit_of_measure}</small>}
                     {checkUnit && <small className={guide.warning}>Quantidade fracionada em {item.unit_of_measure}. Confira a unidade.</small>}
                     {!matches && matching.length > 0 && <small className={guide.warning}>Prefixo diferente da etapa</small>}
                     {serviceName && serviceName !== item.description && (
