@@ -3,7 +3,7 @@ import { RefreshCw } from "lucide-react"
 
 import appStyles from "../../App.module.css"
 import styles from "./SharedPayables.module.css"
-import { payableStatusLabel } from "../measurementActions"
+import { openContractPayable, payableStatusLabel } from "../measurementActions"
 import {
   linkSharedPayable,
   listConstructionPersonSummaries,
@@ -149,17 +149,12 @@ export function SharedPayableLinkModal({ bridge, projectId, initialPayable = nul
   const confirm = async () => {
     if (blockReason) return
     if (creating) {
-      const launch = bridge.openPayable ?? bridge.navigate
-      launch("/accounts-payable/new?" + new URLSearchParams({
-        project_id: projectId,
-        return_to: "/construction?" + new URLSearchParams({ project_id: projectId, tab: "subcontracts" }),
-      }), { onSaved: onLinked, state: { constructionPayable: {
-        companyId: bridge.companyContext?.companyId,
+      openContractPayable(bridge, {
         projectId,
         subcontractId: contract.id,
         supplierPersonId: supplierId,
         measurementIds: [...selected],
-      } } })
+      }, "subcontracts", onLinked)
       onClose()
       return
     }

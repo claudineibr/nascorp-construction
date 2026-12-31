@@ -26,7 +26,7 @@ function CostChart({ summary }) {
   const rows = [
     ["Estimado", summary?.estimatedCostAmount],
     ["Requisitado aprovado", summary?.approvedRequisitionAmount],
-    ["Comprometido em pedidos", summary?.committedOrderAmount],
+    ["Comprometido em pedidos e empreitadas", summary?.committedOrderAmount],
     ["Realizado", summary?.realizedAmount],
     ["Medido", summary?.measuredCostAmount],
   ]

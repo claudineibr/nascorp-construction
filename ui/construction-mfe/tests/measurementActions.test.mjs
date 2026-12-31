@@ -1,7 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
+  countLinkedPayables,
   canLinkPayable,
+  canCreateContractPayable,
+  openContractPayable,
   canApproveMeasurementInDialog,
   getMeasurementApprovalActions,
   isZeroValueMeasurement,
@@ -9,6 +12,14 @@ import {
   newMeasurementPayablePath,
   payableStatusLabel,
 } from "../src/features/measurementActions.js"
+
+test("a shared payable counts once per phase and unlinked measurements do not count", () => {
+  const paid = { externalAccountsPayableId: "first" }
+  const other = { externalAccountsPayableId: "second" }
+  assert.equal(countLinkedPayables([paid, paid, {}, { externalAccountsPayableId: null }, other]), 2)
+  assert.equal(countLinkedPayables([paid, paid]), 1)
+  assert.equal(countLinkedPayables([]), 0)
+})
 
 for (const status of ["draft", "rejected", "paid"]) {
   test(`${status} does not offer approval`, () => {
@@ -39,6 +50,12 @@ test("linked, unapproved or supplierless measurement cannot link a title", () =>
   assert.equal(canLinkPayable({ status: "draft", externalAccountsPayableId: null, supplierPersonId: "supplier", netAmount: "810.00" }), false)
   assert.equal(canLinkPayable({ status: "approved", externalAccountsPayableId: null, supplierPersonId: null, netAmount: "810.00" }), false)
 })
+test("unapproved measurements do not suggest a pending financial obligation", () => {
+  for (const status of ["draft", "rejected", "submitted", "in_approval"]) {
+    assert.equal(measurementPayableBadge({ status }).label, "Sem título")
+  }
+})
+
 test("financial badge tells own title, subcontract DNF, zero value and pending apart", () => {
   const base = { status: "approved", supplierPersonId: "supplier" }
   assert.deepEqual(
@@ -57,6 +74,42 @@ test("financial badge tells own title, subcontract DNF, zero value and pending a
 test("contract measurement is paid by the contract DNF and cannot link its own title", () => {
   assert.equal(canLinkPayable({ status: "approved", subcontractId: "contract", externalAccountsPayableId: null, supplierPersonId: "supplier", netAmount: "810.00" }), false)
 })
+test("the shortcut requires a pending contract OS and the same permissions as the contract", () => {
+  const os = { status: "approved", supplierPersonId: "s", subcontractId: "c", netAmount: "93.13" }
+  const bridge = {
+    canUpdate: (key) => key === "construction_measurements",
+    canRead: (key) => key === "construction_projects",
+    canCreate: (key) => key === "accounts_payable",
+    navigate: () => {},
+  }
+  assert.equal(canCreateContractPayable(os, bridge), true)
+  for (const override of [{ status: "draft" }, { status: "paid" }, { status: "rejected" }, { netAmount: "0" },
+    { reversalPending: true }, { subcontractId: null }, { externalAccountsPayableId: "t" },
+    { supplierPersonId: null }, { globalContractId: "g" }]) {
+    assert.equal(canCreateContractPayable({ ...os, ...override }, bridge), false)
+  }
+  for (const key of Object.keys(bridge)) {
+    assert.equal(canCreateContractPayable(os, { ...bridge, [key]: undefined }), false)
+  }
+})
+
+test("single and grouped OS use the same contract draft and return to their origin", () => {
+  for (const [tab, measurementIds] of [["units", ["a"]], ["subcontracts", ["a", "b"]]]) {
+    const context = { projectId: "p", subcontractId: "c", supplierPersonId: "s", measurementIds }
+    const saved = () => {}
+    let opened
+    openContractPayable({ companyContext: { companyId: "tenant" }, openPayable: (...args) => { opened = args } },
+      context, tab, saved)
+    const [path, options] = opened
+    const params = new URL(path, "http://localhost").searchParams
+    assert.equal(params.get("return_to"), "/construction?project_id=p&tab=" + tab)
+    assert.equal(params.get("project_id"), "p")
+    assert.equal(params.has("measurement_id"), false)
+    assert.equal(options.onSaved, saved)
+    assert.deepEqual(options.state.constructionPayable, { ...context, companyId: "tenant" })
+  }
+})
+
 test("new title path opens the ERP form for the measurement and returns to the project units", () => {
   const path = newMeasurementPayablePath({ id: "m1", projectId: "p1" })
   const params = new URLSearchParams(path.split("?").slice(1).join("?"))

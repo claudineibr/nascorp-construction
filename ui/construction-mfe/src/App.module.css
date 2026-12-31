@@ -721,6 +721,74 @@
   composes: tableWrapper;
 }
 
+.measurementList {
+  composes: recordList;
+  box-sizing: border-box;
+  container-type: inline-size;
+  height: auto;
+  max-height: 560px;
+}
+
+@media (width > 640px) {
+  @container (width < 1080px) {
+    .measurementList .table {
+      display: block;
+      min-width: 0;
+    }
+
+    .measurementList thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .measurementList tbody {
+      display: block;
+    }
+
+    .measurementList tbody tr {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      align-items: start;
+      gap: 1rem;
+      padding: 1rem;
+      border-bottom: 1px solid var(--color-border);
+    }
+
+    .measurementList tbody td {
+      box-sizing: border-box;
+      padding: 0;
+      border: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .measurementList td[data-label]::before {
+      display: block;
+      margin-bottom: 0.25rem;
+      color: var(--color-text-muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+      content: attr(data-label) / "";
+    }
+
+    .measurementList .table td.recordActions {
+      grid-area: 1 / -2;
+      justify-self: end;
+      width: auto;
+    }
+
+    .measurementList td[data-label="Fornecedor"] {
+      grid-column: span 2;
+    }
+  }
+
+  @container (width < 590px) {
+    .measurementList tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+}
+
 .recordList .table .recordActions {
   width: 1%;
   text-align: right;

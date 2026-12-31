@@ -1,3 +1,6 @@
+export const countLinkedPayables = (measurements) =>
+  new Set(measurements.map((row) => row.externalAccountsPayableId).filter(Boolean)).size
+
 export const isZeroValueMeasurement = (measurement) =>
   !(Number(measurement.netAmount ?? measurement.measuredAmount ?? 0) > 0)
 
@@ -5,13 +8,38 @@ export const getMeasurementApprovalActions = (measurement) => ({
   canApprove: ["submitted", "in_approval"].includes(measurement.status),
 })
 
-export const canLinkPayable = (measurement) =>
+const readyForPayable = (measurement) =>
   measurement.status === "approved" &&
-  !measurement.subcontractId &&
+  !measurement.globalContractId &&
   !measurement.externalAccountsPayableId &&
   !measurement.reversalPending &&
   Boolean(measurement.supplierPersonId) &&
   !isZeroValueMeasurement(measurement)
+
+export const canLinkPayable = (measurement) =>
+  readyForPayable(measurement) && !measurement.subcontractId
+
+export const canCreateContractPayable = (measurement, bridge) =>
+  readyForPayable(measurement) && Boolean(measurement.subcontractId &&
+    bridge?.canUpdate?.("construction_measurements") && bridge.canRead?.("construction_projects") &&
+    bridge.canCreate?.("accounts_payable") && (bridge.openPayable ?? bridge.navigate))
+
+export const openContractPayable = (bridge, { projectId, subcontractId, supplierPersonId, measurementIds }, tab, onSaved) => {
+  const launch = bridge.openPayable ?? bridge.navigate
+  launch("/accounts-payable/new?" + new URLSearchParams({
+    project_id: projectId,
+    return_to: "/construction?" + new URLSearchParams({ project_id: projectId, tab }),
+  }), {
+    onSaved,
+    state: { constructionPayable: {
+      companyId: bridge.companyContext?.companyId,
+      projectId,
+      subcontractId,
+      supplierPersonId,
+      measurementIds,
+    } },
+  })
+}
 
 export const newMeasurementPayablePath = (measurement) =>
   "/accounts-payable/new?" +
@@ -39,6 +67,9 @@ export const measurementPayableBadge = (measurement) => {
       detail: measurement.externalAccountsPayableShared ? "Título da empreitada" : null,
     }
   }
+  if (["draft", "rejected", "submitted", "in_approval"].includes(measurement.status)) {
+    return { tone: "muted", label: "Sem título", detail: null }
+  }
   if (measurement.status === "approved" && measurement.globalContractId) {
     return {
       tone: "muted",
@@ -60,7 +91,7 @@ export const measurementPayableBadge = (measurement) => {
       tone: "muted",
       label: "Pendente",
       detail: "Título na aba Empreitada",
-      title: "Medição de contrato: vincule o título no próprio contrato, na aba Empreitada da obra, em Pagamentos da empreitada.",
+      title: "Para pagar só esta OS, use Criar título desta OS em Ações. Para agrupar OS ou vincular um título, use a aba Empreitada.",
     }
   }
   return { tone: "muted", label: "Pendente", detail: null }

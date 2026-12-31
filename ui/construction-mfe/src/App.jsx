@@ -44,9 +44,12 @@ import { brazilTodayISO, setBusinessTimezone, formatBusinessDate } from "./utils
 import { Pagination as StandalonePagination } from "./components/Pagination.jsx"
 import {
   canLinkPayable,
+  canCreateContractPayable,
+  openContractPayable,
   getMeasurementApprovalActions,
   canApproveMeasurementInDialog,
   measurementPayableBadge,
+  countLinkedPayables,
   newMeasurementPayablePath,
 } from "./features/measurementActions.js"
 import { MeasurementPayableLinkModal } from "./features/measurementPayable/MeasurementPayableLinkModal.jsx"
@@ -4635,7 +4638,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setConfirmRequest({
       title: `Aprovar a medição ${measurement.code}`,
       message: measurement.subcontractId
-        ? "A medição passa a valer e registra a execução no contrato, sem duplicar o consumo do saldo. O título a pagar não é gerado: vincule o título no próprio contrato, na aba Empreitada, em Pagamentos da empreitada."
+        ? "A aprovação registra a execução no contrato. Para pagar só esta OS, use Ações > Criar título desta OS. Para agrupar medições ou vincular um título existente, use a aba Empreitada."
         : "A medição passa a valer e conta no avanço da obra. O título a pagar não é gerado: depois da aprovação, use Ações > Lançar título no ERP ou Vincular título existente.",
       confirmLabel: "Aprovar medição",
       danger: false,
@@ -5224,7 +5227,9 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
               subtitle={
                 selectedUnit
                   ? null
-                  : "Inventário comercial com reserva, liberação, medições e venda por unidade."
+                  : contractWork
+                    ? "Unidades do cliente. Abra os detalhes da unidade para registrar serviços e medições."
+                    : "Inventário comercial com reserva, liberação, medições e venda por unidade."
               }
               action={
                 !selectedUnit && bridge.canCreate?.("construction_units") !== false ? (
@@ -6072,7 +6077,7 @@ function OverviewPanel({
             value={summary?.approvedRequisitionAmount == null ? "Indisponível" : formatCurrencyFromNumber(summary.approvedRequisitionAmount)}
             hint={`${summary?.procurementApprovedCount ?? 0} requisição(ões) de compra`}
           />
-          <SummaryMetric label="Comprometido em pedidos"
+          <SummaryMetric label="Comprometido em pedidos e empreitadas"
             value={summary?.committedOrderAmount == null ? "Indisponível" : formatCurrencyFromNumber(summary.committedOrderAmount)} />
           <SummaryMetric label="Realizado"
             value={summary?.realizedAmount == null ? "Indisponível" : formatCurrencyFromNumber(summary.realizedAmount)} />
@@ -6184,7 +6189,7 @@ function ReportsPanel({ contractWork, budgetControl, loading, unavailable, units
   )
   const estimatedMargin = soldRevenue - measuredCost
   const linkedReceivables = soldUnits.filter((unit) => unit.externalReceivableId).length
-  const linkedPayables = approvedMeasurements.filter((measurement) => measurement.externalAccountsPayableId).length
+  const linkedPayables = countLinkedPayables(approvedMeasurements)
   const phaseById = new Map(schedulePhases.map((phase) => [phase.id, phase]))
   const unitRows = units.map((unit) => {
     const unitMeasurements = approvedMeasurements.filter((measurement) => measurement.unitId === unit.id)
@@ -6215,23 +6220,27 @@ function ReportsPanel({ contractWork, budgetControl, loading, unavailable, units
       phase,
       phaseCost,
       measurementsCount: phaseMeasurements.length,
-      linkedPayables: phaseMeasurements.filter((measurement) => measurement.externalAccountsPayableId).length,
+      linkedPayables: countLinkedPayables(phaseMeasurements),
     }
   })
 
+  const measuredInUnits = unitRows.reduce((sum, row) => sum + row.unitMeasuredCost, 0)
+  const measuredWithoutUnit = measuredCost - measuredInUnits
   const budgetMoney = (key) => budgetControl?.totals ? moneyFormatter.format(budgetControl.totals[key]) : "Indisponível"
   const reportMetrics = contractWork ? [
     { label: "Custo orçado", value: budgetMoney("budgeted"), hint: "Versão vigente" },
     { label: "Realizado", value: budgetMoney("realized"), hint: "Títulos pagos e em aberto" },
     { label: "Comprometido", value: budgetMoney("committed"), hint: "Inclui medições sem título" },
     { label: budgetControl?.partial ? "Saldo parcial" : "Saldo orçamentário", value: budgetMoney("balance"), hint: "Orçado menos realizado e comprometido" },
-    { label: "Medido bruto", value: moneyFormatter.format(measuredCost), hint: "Aprovado e pago · não somar aos custos acima" },
-    { label: "Média por unidade", value: units.length ? moneyFormatter.format(unitRows.reduce((sum, row) => sum + row.unitMeasuredCost, 0) / units.length) : "—",
-      hint: `Medições vinculadas às ${units.length} unidades do cliente` },
+    { label: "Medido bruto", value: moneyFormatter.format(measuredCost), hint: measuredWithoutUnit > 0.005
+      ? `Inclui ${moneyFormatter.format(measuredWithoutUnit)} sem unidade · não somar ao realizado`
+      : "Aprovado e pago · não somar aos custos acima" },
+    { label: "Média por unidade", value: units.length ? moneyFormatter.format(measuredInUnits / units.length) : "—",
+      hint: units.length ? `${moneyFormatter.format(measuredInUnits)} ÷ ${units.length} unidades · ${unitRows.filter((row) => row.phaseCount > 0).length} com etapa medida` : "Nenhuma unidade cadastrada" },
   ] : [
     { label: "Carteira total", value: formatCurrencyFromNumber(inventoryValue), hint: `${units.length} unidade(s)` },
     { label: "Receita vendida", value: formatCurrencyFromNumber(soldRevenue), hint: `${soldUnits.length} venda(s)` },
-    { label: "Custo medido", value: formatCurrencyFromNumber(measuredCost), hint: `${linkedPayables} AP vinculada(s)` },
+    { label: "Custo medido", value: formatCurrencyFromNumber(measuredCost), hint: `${linkedPayables} conta(s) a pagar vinculada(s)` },
     { label: "Margem estimada", value: formatCurrencyFromNumber(estimatedMargin), hint: `${linkedReceivables} AR vinculada(s)` },
   ]
 
@@ -6309,7 +6318,7 @@ function ReportsPanel({ contractWork, budgetControl, loading, unavailable, units
               <th>Progresso</th>
               <th>Medições</th>
               <th>Custo aprovado</th>
-              <th>AP vinculadas</th>
+              <th>Contas a pagar vinculadas</th>
             </tr>
           </thead>
           <tbody>
@@ -6698,7 +6707,7 @@ function UnitDetailPanel({
   const openMeasurements = measurements.filter(
     (measurement) => !measurementCancelled(measurement) && !["approved", "paid"].includes(measurement.status),
   ).length
-  const linkedPayables = measurements.filter((measurement) => measurement.externalAccountsPayableId).length
+  const linkedPayables = countLinkedPayables(approvedMeasurements)
   const estimatedMargin = Number(unit.salePrice ?? 0) - measuredCost
   const buyerName = (people ?? []).find((person) => person.id === unit.buyerPersonId)?.name?.trim() || "-"
   const canReserve = !contractWork && unit.status === "available"
@@ -6828,7 +6837,7 @@ function UnitDetailPanel({
           <article className={styles.integrationCard}>
             <h3>{contractWork ? "Medido bruto" : "Custo medido"}</h3>
             <p className={styles.metricValue}>{formatCurrencyFromNumber(measuredCost)}</p>
-            <p className={styles.metricHint}>{linkedPayables} AP vinculada(s)</p>
+            <p className={styles.metricHint}>{linkedPayables} conta(s) a pagar vinculada(s)</p>
           </article>
           <article className={styles.integrationCard}>
             <h3>Medições abertas</h3>
@@ -6874,7 +6883,7 @@ function UnitDetailPanel({
           <div className={styles.tableHeaderRow}>
             <div>
               <h2>Medições da unidade</h2>
-              <p className={styles.textMuted}>AP e custos ficam amarrados ao centro analítico desta unidade.</p>
+              <p className={styles.textMuted}>Confira o centro de custo no título. Uma conta da empreitada pode reunir várias unidades.</p>
             </div>
             {bridge.canCreate?.("construction_measurements") !== false && (
               <button type="button" className={styles.primaryButton} onClick={() => onCreateMeasurement(unit)}>
@@ -9084,7 +9093,7 @@ function MeasurementsList({
   }
 
   return (
-    <div className={styles.tableWrapper}>
+    <div className={styles.measurementList}>
       {cancelledCount ? (
         <div className={styles.listToolbar}>
           <span className={styles.rowSecondaryText}>
@@ -9100,31 +9109,32 @@ function MeasurementsList({
           </button>
         </div>
       ) : null}
-      <table className={styles.table}>
-        <thead>
-          <tr>
-            <th>Código</th>
-            <th>Fornecedor</th>
-            <th>Documento</th>
-            <th>Status</th>
-            <th>Itens / inspeção</th>
-            <th>Valor líquido</th>
-            <th>Vencimento</th>
-            <th>Financeiro ERP</th>
-            <th>Ações</th>
+      <table className={styles.table} role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader" scope="col">Código</th>
+            <th role="columnheader" scope="col">Fornecedor</th>
+            <th role="columnheader" scope="col">Documento</th>
+            <th role="columnheader" scope="col">Status</th>
+            <th role="columnheader" scope="col">Itens / inspeção</th>
+            <th role="columnheader" scope="col">Valor líquido</th>
+            <th role="columnheader" scope="col">Vencimento</th>
+            <th role="columnheader" scope="col">Financeiro ERP</th>
+            <th role="columnheader" scope="col">Ações</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {visibleMeasurements.map((measurement) => {
             const canSubmit = ["draft", "rejected"].includes(measurement.status)
             const { canApprove } = getMeasurementApprovalActions(measurement)
             const canReject = ["submitted", "in_approval"].includes(measurement.status)
             const canDelete = measurementEditable(measurement)
             const payableBadge = measurementPayableBadge(measurement)
+            const canCreateContractTitle = canCreateContractPayable(measurement, bridge)
 
             return (
-              <tr key={measurement.id}>
-                <td>
+              <tr role="row" key={measurement.id}>
+                <td role="cell" className={styles.recordTitle}>
                   {/* O numero DA UNIDADE em destaque, o codigo abaixo.
                       `code` e `OS-{id do MFCON}` -- util para rastrear a
                       migracao, mas invisivel no sistema antigo: quem procurasse
@@ -9134,7 +9144,7 @@ function MeasurementsList({
                   <strong>OS {measurement.sequenceNumber ?? "-"}</strong>
                   <div className={styles.rowSecondaryText}>{measurement.code}</div>
                 </td>
-                <td>
+                <td role="cell" data-label="Fornecedor">
                   <strong>
                     {measurement.supplierPersonId
                       ? supplierNameById[measurement.supplierPersonId] ?? "-"
@@ -9144,11 +9154,11 @@ function MeasurementsList({
                     {measurement.schedulePhaseId ? phaseNameById[measurement.schedulePhaseId] ?? measurement.schedulePhaseId : "-"}
                   </div>
                 </td>
-                <td>
+                <td role="cell" data-label="Documento">
                   {measurement.documentType || "-"}
                   <div className={styles.rowSecondaryText}>{measurement.documentNumber || "-"}</div>
                 </td>
-                <td>
+                <td role="cell" data-label="Status">
                   <span className={`${styles.statusPill} ${styles[`status${measurement.status}`] || ""}`}>
                     {measurementStatusLabel[measurement.status] ?? measurement.status}
                   </span>
@@ -9162,22 +9172,22 @@ function MeasurementsList({
                     <div className={styles.rowSecondaryText}>aguardando aprovador diferente</div>
                   ) : null}
                 </td>
-                <td>
-                  {measurement.itemsCount == null ? "Itens e inspeção" : `${measurement.itemsCount} item(ns)`}
+                <td role="cell" data-label="Itens / inspeção">
+                  {measurement.itemsCount == null ? "Consultar FVS" : `${measurement.itemsCount} item(ns)`}
                   <div className={styles.rowSecondaryText}>
                     {measurement.pendingInspectionsCount == null
-                      ? "Consultar FVS"
+                      ? measurement.itemsCount == null ? null : "Consultar FVS"
                       : measurement.pendingInspectionsCount
-                      ? `${measurement.pendingInspectionsCount} verificação(oes) pendente(s)`
+                      ? `${measurement.pendingInspectionsCount} verificação(ões) pendente(s)`
                       : "sem verificação pendente"}
                     {measurement.openOccurrencesCount
                       ? ` - ${measurement.openOccurrencesCount} ocorrência(s)`
                       : ""}
                   </div>
                 </td>
-                <td>{formatMoney(measurement.netAmount ?? measurement.measuredAmount)}</td>
-                <td>{formatDate(measurement.dueDate)}</td>
-                <td>
+                <td role="cell" data-label="Valor líquido">{formatMoney(measurement.netAmount ?? measurement.measuredAmount)}</td>
+                <td role="cell" data-label="Vencimento">{formatDate(measurement.dueDate)}</td>
+                <td role="cell" data-label="Financeiro ERP">
                   <div className={styles.measurementFinancialStatus}>
                     <span
                       className={payableBadge.tone === "success" ? styles.badgeSuccess : styles.badgeMuted}
@@ -9186,11 +9196,13 @@ function MeasurementsList({
                       {payableBadge.label}
                     </span>
                     {payableBadge.detail ? (
-                      <span className={styles.measurementFinancialDetail}>{payableBadge.detail}</span>
+                      <span className={styles.measurementFinancialDetail}>
+                        {canCreateContractTitle ? "Criar título em Ações" : payableBadge.detail}
+                      </span>
                     ) : null}
                   </div>
                 </td>
-                <td>
+                <td role="cell" className={styles.recordActions}>
                   <RowActionsMenu
                     actions={[
                       {
@@ -9221,6 +9233,19 @@ function MeasurementsList({
                         icon: Clock,
                         visible: canReject,
                         onSelect: () => onReject(measurement),
+                      },
+                      {
+                        key: "contract-payable",
+                        label: "Criar título desta OS",
+                        icon: FilePlus2,
+                        visible: canCreateContractTitle,
+                        dividerBefore: true,
+                        onSelect: () => openContractPayable(bridge, {
+                          projectId: measurement.projectId,
+                          subcontractId: measurement.subcontractId,
+                          supplierPersonId: measurement.supplierPersonId,
+                          measurementIds: [measurement.id],
+                        }, "units", onRetry),
                       },
                       {
                         key: "new-payable",
@@ -9641,7 +9666,8 @@ function MeasurementDetailsForm({
   return (
     <form id="measurement-details-form" ref={formRef} onSubmit={onSubmit}>
       <fieldset className={styles.measurementFields} disabled={loading || readOnly}>
-          <ContractMeasurementFields bridge={bridge} projectId={projectId} form={measurementForm} onChange={onChange} />
+          <ContractMeasurementFields bridge={bridge} projectId={projectId} form={measurementForm}
+            creating={mode === "create"} onChange={onChange} />
           <div className={`${styles.formGrid} ${styles.measurementFormGrid}`}>
             {mode === "edit" && (
               <div className={styles.detailMetaItem}>

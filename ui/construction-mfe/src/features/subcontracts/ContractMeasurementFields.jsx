@@ -9,10 +9,12 @@ export function ContractMeasurementFields({
   bridge,
   projectId,
   form,
+  creating,
   onChange,
 }) {
   const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [purposeChosen, setPurposeChosen] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -72,7 +74,11 @@ export function ContractMeasurementFields({
       ? rows.map((row) => row.id === pinned.contractId ? { ...row, ...pinnedTerms, id: row.id } : row)
       : [...rows, { ...pinnedTerms, id: pinned.contractId }]
     : rows;
-  const hint = form.purpose === "CONTROL"
+  const suggestContract = creating && !purposeChosen && (loading || Boolean(error) || rows.length > 0);
+  const singleContract = creating && rows.length === 1 ? rows[0] : null;
+  const hint = suggestContract
+    ? "Se o serviço está na empreitada, escolha a medição de contrato para baixar o saldo."
+    : form.purpose === "CONTROL"
     ? "OS de controle físico: registre serviços e FVS sem valor próprio. A DNF pode pagar um conjunto de OS depois."
     : form.purpose === "CONTRACT"
       ? terms?.pricing_mode === "MEASURED"
@@ -100,11 +106,17 @@ export function ContractMeasurementFields({
       </legend>
       <label>
         Finalidade*
-        <select value={form.purpose ?? (form.subcontractId ? "CONTRACT" : "SERVICE")}
+        <select required value={suggestContract ? "" : form.purpose ?? (form.subcontractId ? "CONTRACT" : "SERVICE")}
           onChange={(event) => {
             const purpose = event.target.value;
-            onChange("purpose", purpose);
+            setPurposeChosen(true);
+            if (purpose === "CONTRACT" && singleContract) {
+              choose(singleContract.id);
+            } else {
+              onChange("purpose", purpose);
+            }
             if (purpose !== "CONTRACT") {
+              if (form.subcontractId) onChange("supplierPersonId", "");
               onChange("subcontractId", "");
               onChange("competenceDate", "");
             }
@@ -115,8 +127,11 @@ export function ContractMeasurementFields({
               onChange("measuredAmount", "0");
             }
           }}>
+          {suggestContract && <option value="" disabled>{loading ? "Buscando contratos..." : "Escolha como medir"}</option>}
+          <option value="CONTRACT">
+            {singleContract && !form.subcontractId ? "Contrato · " + singleContract.code : "Medição de contrato de empreitada"}
+          </option>
           <option value="SERVICE">Serviço avulso com pagamento próprio</option>
-          <option value="CONTRACT">Medição de contrato de empreitada</option>
           <option value="CONTROL">OS de controle (sem valor próprio)</option>
         </select>
       </label>
