@@ -1978,6 +1978,15 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
     setLoadingProjectSummary(false)
   }, [activeProjectId, companyId])
 
+  const refreshExecution = (reload) => {
+    if (projectSummaryContext.current !== `${companyId}:${activeProjectId}`) return
+    if (contractWork) {
+      setProjectDetailRevision((value) => value + 1)
+      if (projectDetailTab === "overview") void loadProjectSummary(activeProjectId)
+    }
+    return reload?.()
+  }
+
   const loadProcurementRequests = useCallback(async () => {
     if (!activeProjectId) {
       setProcurementRequests([])
@@ -4697,7 +4706,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       const approved = await approveConstructionMeasurement({ bridge, measurementId: measurement.id, reason })
       setMeasurements((current) => current.map((row) => row.id === approved.id ? approved : row))
       setItemsTargetMeasurement((current) => current?.id === approved.id ? approved : current)
-      if (contractWork) setProjectDetailRevision((value) => value + 1)
+      refreshExecution()
       bridge?.feedback?.success?.("Medição aprovada com sucesso.")
     } catch (requestError) {
       if (requestReview(requestError, measurement, (text) =>
@@ -5210,10 +5219,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   <ProjectPending key={budgetKey} bridge={bridge} companyId={companyId} projectId={activeProjectId}
                     rows={measurements} units={units} budget={budgetControl} onOpen={openEditMeasurement}
                     busy={loadingMeasurements || loadingUnits || loadingSchedule}
-                    onRefresh={async () => {
-                      setProjectDetailRevision((value) => value + 1)
-                      await loadMeasurements()
-                    }} onContracts={() => setProjectDetailTab("subcontracts")} />
+                    onRefresh={() => refreshExecution(loadMeasurements)}
+                    onContracts={() => setProjectDetailTab("subcontracts")} />
                 )}
                 <OverviewPanel budgetControl={budgetControl}
                   selectedProject={selectedProject}
@@ -5874,10 +5881,10 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   loading={loadingMeasurementItems}
                   error={measurementItemsError}
                   saving={savingMeasurementItem}
-                  onRetry={() => {
-                    if (contractWork) setProjectDetailRevision((value) => value + 1)
-                    return Promise.all([loadMeasurementItems(itemsTargetMeasurement.id), loadMeasurements()])
-                  }}
+                  onRetry={() => refreshExecution(() => Promise.all([
+                    loadMeasurementItems(itemsTargetMeasurement.id),
+                    loadMeasurements(),
+                  ]))}
                   onCreateItem={handleCreateMeasurementItem}
                   onCreateContractItems={handleCreateContractMeasurementItems}
                   onSavePeriod={handleSaveMeasurementItemPeriod}
