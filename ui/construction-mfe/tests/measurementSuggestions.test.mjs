@@ -45,3 +45,12 @@ test("valores sem etapa não representam excesso de uma etapa do cronograma", ()
   assert.equal(pending.unassigned, 927014.22)
   assert.equal(pendingBudget(null).unassigned, 0)
 })
+
+test("a fila de rascunhos prioriza o lançamento mais antigo", () => {
+  const row = { companyId: "A", projectId: "P", status: "draft" }
+  const older = { ...row, createdAt: "2026-11-05" }
+  const recent = { ...row, createdAt: "2026-12-30" }
+  const source = [recent, older]
+  assert.deepEqual(pendingMeasurements(source, "A", "P").drafts, [older, recent])
+  assert.equal(source[0], recent)
+})

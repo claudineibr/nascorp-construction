@@ -1,4 +1,6 @@
 import { useState } from "react"
+import { brazilTodayISO, formatBusinessDate, getBusinessTimezone } from "../utils/brazilDate.js"
+import { pendingDrafts, REVIEW_DAYS } from "./measurementDrafts.js"
 import { canCreateContractPayable, canLinkPayable, newMeasurementPayablePath, openContractPayable } from "./measurementActions"
 import { money } from "./sharedPayables/SharedPayableLinkModal"
 import { pendingBudget, pendingMeasurements } from "./measurementSuggestions"
@@ -8,6 +10,8 @@ import styles from "./MeasurementDraftNotice.module.css"
 export function ProjectPending({ bridge, projectId, companyId, units, rows, onOpen, onRefresh, onContracts, budget, busy }) {
   const [selection, setSelection] = useState("")
   const groups = pendingMeasurements(rows, companyId, projectId)
+  const older = pendingDrafts(groups.drafts, companyId, projectId, brazilTodayISO(), getBusinessTimezone())
+  const opened = new Map(older.map(({ row, opened }) => [row.id, opened]))
   const canBudget = bridge.canRead?.("construction_budget") && bridge.canRead?.("construction_schedule")
   const checks = budget?.execution_checks ?? []
   const { phases, realized, committed, unassigned } = pendingBudget(budget)
@@ -22,7 +26,8 @@ export function ProjectPending({ bridge, projectId, companyId, units, rows, onOp
     ["unassigned", "Sem etapa", (realized > 0 || committed > 0) && money(unassigned)],
   ].filter(([, , count]) => count)
   if (!options.length) return null
-  const unitCodes = new Map(units.filter((row) => row.projectId === projectId).map((row) => [row.id, row.code]))
+  const unitCodes = new Map(units.filter((row) => row.companyId === companyId && row.projectId === projectId)
+    .map((row) => [row.id, row.description ? row.code + " · " + row.description : row.code]))
   const selected = options.some(([id]) => id === selection) ? selection : ""
   const openPayment = (row) => {
     if (row.subcontractId) {
@@ -36,6 +41,10 @@ export function ProjectPending({ bridge, projectId, companyId, units, rows, onOp
   }
   return <section className={styles.notice} aria-label="Pendências da obra">
     <strong>Pendências da obra</strong>
+    {older.length > 0 && <span role="status">
+      {older.length} {older.length === 1 ? "rascunho aberto" : "rascunhos abertos"} há pelo menos {REVIEW_DAYS} dias.
+      {" "}O mais antigo é de {formatBusinessDate(older[0].opened)}.
+    </span>}
     <div className={styles.groups}>
       {options.map(([id, label, count]) => <button type="button" key={id}
         className={selected === id ? page.primaryButton : page.secondaryButton} aria-expanded={selected === id}
@@ -46,7 +55,11 @@ export function ProjectPending({ bridge, projectId, companyId, units, rows, onOp
         const canCreate = canCreateContractPayable(row, bridge) ||
           (canLinkPayable(row) && bridge.canUpdate?.("construction_measurements") && bridge.canCreate?.("accounts_payable") && (bridge.openPayable || bridge.navigate))
         return <li key={row.id}>
-          <div><strong>{row.code} · {unitCodes.get(row.unitId) || "Sem unidade identificada"}</strong>
+          <div className={styles.details}><strong>{row.code} · {unitCodes.get(row.unitId) || (row.unitId ? "Unidade vinculada" : "Sem unidade")}</strong>
+            {row.status === "draft" && <span>
+              {opened.has(row.id) && formatBusinessDate(opened.get(row.id)) + " · "}
+              {row.subcontractId || row.globalContractId ? "Com empreitada" : "Sem empreitada"}
+            </span>}
             <span>{row.description || "Sem descrição"}</span>
             {selected === "reviews" && <span>{row.executionReview.reason}</span>}
             {selected === "inspections" && <span>

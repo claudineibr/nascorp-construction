@@ -34,6 +34,7 @@ export function pendingMeasurements(rows, companyId, projectId) {
     }
     if (row.status === "approved" && !row.globalContractId && Number(row.netAmount ?? row.measuredAmount) > 0) result.payment.push(row)
   }
+  result.drafts.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
   return result
 }
 

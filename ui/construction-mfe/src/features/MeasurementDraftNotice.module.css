@@ -72,3 +72,7 @@
   flex-wrap: wrap;
   margin-top: 0.65rem;
 }
+
+.details {
+  flex: 1 1 20rem;
+}

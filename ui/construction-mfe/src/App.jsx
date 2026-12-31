@@ -5120,7 +5120,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
             schedulePhases={schedulePhases}
           />
 
-          {canReadMeasurements && (
+          {canReadMeasurements && (!contractWork || projectDetailTab !== "overview" || measurementError) && (
             <MeasurementDraftNotice
               key={selectedProject.id}
               projectId={selectedProject.id}
