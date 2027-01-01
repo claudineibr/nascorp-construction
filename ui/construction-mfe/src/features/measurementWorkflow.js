@@ -17,7 +17,18 @@ export const measurementInspectionBlockers = (measurement, items, unit = null, c
   const blockers = []
   if (unit && !unit.analyticCostCenterId) blockers.push("Vincule um centro de custo analítico à unidade antes de enviar.")
   if (!measurement.unitId) blockers.push("Selecione a unidade.")
-  if (!measurement.schedulePhaseId) blockers.push("Selecione a etapa.")
+  if (!measurement.schedulePhaseId) {
+    if (contractWork && measurementPurpose(measurement) === "CONTROL") {
+      const missingPhase = items.filter((item) => !item.schedulePhaseId)
+      if (missingPhase.length) {
+        const lines = missingPhase.map((item) => item.sequenceNumber).join(", ")
+        const location = missingPhase.length === 1 ? `na linha ${lines}` : `nas linhas ${lines}`
+        blockers.push(`Informe a etapa ${location} ou defina a etapa padrão da OS.`)
+      }
+    } else {
+      blockers.push("Selecione a etapa.")
+    }
+  }
   if (!measurement.supplierPersonId) blockers.push("Informe o fornecedor antes de enviar.")
   if (!items.length) blockers.push("Inclua os serviços executados e suas inspeções.")
   const missing = items.filter((item) => !item.inspections?.length)
@@ -32,4 +43,15 @@ export const measurementInspectionBlockers = (measurement, items, unit = null, c
     blockers.push("Resolva as ocorrências abertas.")
   }
   return blockers
+}
+
+export const effectivePhaseIds = (measurement) => measurement?.effectivePhaseIds?.length
+  ? measurement.effectivePhaseIds
+  : measurement?.schedulePhaseId ? [measurement.schedulePhaseId] : []
+
+export function servicePhaseLabel(measurement, names) {
+  const ids = effectivePhaseIds(measurement)
+  const label = ids.length > 1 ? `${ids.length} etapas na OS` : names[ids[0]] ?? ""
+  const missing = measurement.unassignedServices
+  return [label, missing && `${missing} ${missing === 1 ? "serviço sem etapa" : "serviços sem etapa"}`].filter(Boolean).join(" · ") || "-"
 }

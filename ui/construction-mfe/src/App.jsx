@@ -99,7 +99,7 @@ import { ProjectResponsiblesField } from "./features/projectResponsibles/Project
 import { diaryDateLabel, usePhasesDiary, useProjectsDiary } from "./features/useProjectDiary.js"
 import { InfoTip } from "./components/InfoTip.jsx"
 import { ProcurementDetailsDialog } from "./features/ProcurementDetailsDialog.jsx"
-import { measurementPurpose, measurementEditable, measurementCancelled, inspectionEligibleForBulk, measurementInspectionBlockers } from "./features/measurementWorkflow.js"
+import { effectivePhaseIds, servicePhaseLabel, measurementPurpose, measurementEditable, measurementCancelled, inspectionEligibleForBulk, measurementInspectionBlockers } from "./features/measurementWorkflow.js"
 import { ProductPicker } from "./components/ProductPicker.jsx"
 import { currencyCents, procurementLineCents, procurementSubtotalCents, quantityUnits } from "./utils/procurementAmounts.js"
 import { BridgeProvider, useBridge } from "./components/bridgeContext.js"
@@ -1334,12 +1334,12 @@ export function requiredSaleFieldError(formSale, allowCompositionDifference = fa
   return null
 }
 
-function requiredMeasurementFieldError(formMeasurement) {
+function requiredMeasurementFieldError(formMeasurement, contractWork) {
   if (!String(formMeasurement.unitId ?? "").trim()) {
     return "Informe a unidade da medição."
   }
 
-  if (!String(formMeasurement.schedulePhaseId ?? "").trim()) {
+  if (!(contractWork && formMeasurement.purpose === "CONTROL") && !String(formMeasurement.schedulePhaseId ?? "").trim()) {
     return "Informe a etapa da medição."
   }
 
@@ -4266,8 +4266,14 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
         updateConstructionMeasurementItemPeriod({ bridge, itemId: item.id, ...period, ...confirmations })
       )
       if (!saved) return false
-      await loadMeasurementItems(itemsTargetMeasurement.id)
+      if (period.schedulePhaseId !== undefined) {
+        setMeasurementItems((current) => current.map((row) =>
+          row.id === item.id ? { ...row, schedulePhaseId: period.schedulePhaseId } : row))
+      } else {
+        await loadMeasurementItems(itemsTargetMeasurement.id)
+      }
       await loadMeasurements()
+      if (period.schedulePhaseId !== undefined) return true
       bridge?.feedback?.success?.(period.amount !== undefined
         ? "Serviço atualizado e total da medição recalculado."
         : period.endDate ? "Conclusão do serviço registrada." : "Período do serviço atualizado.")
@@ -4606,7 +4612,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
       return
     }
 
-    const validationError = requiredMeasurementFieldError(measurementForm)
+    const validationError = requiredMeasurementFieldError(measurementForm, contractWork)
     if (validationError) {
       bridge?.feedback?.warning?.(validationError)
       return
@@ -5845,6 +5851,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           <div className={styles.measurementWorkspace}>
             <div id="measurement-data-panel" role="tabpanel" aria-labelledby="measurement-data-tab" hidden={measurementTab !== "data"}>
               <MeasurementDetailsForm
+                contractWork={contractWork}
                 key={editingMeasurementId ?? "new"}
                 bridge={bridge}
                 projectId={activeProjectId}
@@ -5870,6 +5877,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                   measurement={itemsTargetMeasurement}
                   unit={units.find((unit) => unit.id === itemsTargetMeasurement.unitId)}
                   units={units}
+                  schedulePhases={schedulePhases}
                   phase={schedulePhases.find((p) => p.id === itemsTargetMeasurement.schedulePhaseId)}
                   items={measurementItems}
                   people={personSummaries}
@@ -6263,16 +6271,16 @@ function ReportsPanel({ contractWork, budgetControl, loading, unavailable, units
 
     return {
       unit,
-      phaseCount: new Set(unitMeasurements.map((entry) => entry.schedulePhaseId).filter(Boolean)).size,
+      phaseCount: new Set(unitMeasurements.flatMap(effectivePhaseIds)).size,
       unitMeasuredCost,
       estimatedMargin: unitSalePrice - unitMeasuredCost,
-      lastPhaseName: unitMeasurements[0]?.schedulePhaseId
-        ? phaseById.get(unitMeasurements[0].schedulePhaseId)?.name ?? "-"
-        : "-",
+      lastPhaseName: effectivePhaseIds(unitMeasurements[0]).map((id) => phaseById.get(id)?.name).filter(Boolean).join(" · ") || "-",
     }
   })
   const phaseRows = schedulePhases.map((phase) => {
-    const phaseMeasurements = approvedMeasurements.filter((measurement) => measurement.schedulePhaseId === phase.id)
+    const phaseMeasurements = approvedMeasurements.filter((measurement) =>
+      effectivePhaseIds(measurement).includes(phase.id)
+    )
     const phaseCost = phaseMeasurements.reduce(
       (total, measurement) => total + measurementCost(measurement, contractWork),
       0
@@ -9213,7 +9221,7 @@ function MeasurementsList({
                       : "Sem fornecedor"}
                   </strong>
                   <div className={styles.rowSecondaryText}>
-                    {measurement.schedulePhaseId ? phaseNameById[measurement.schedulePhaseId] ?? measurement.schedulePhaseId : "-"}
+                    {servicePhaseLabel(measurement, phaseNameById)}
                   </div>
                 </td>
                 <td role="cell" data-label="Documento">
@@ -9711,6 +9719,7 @@ function ProcurementModal({ bridge, projectId, mode, procurementForm, people, sc
 }
 
 function MeasurementDetailsForm({
+  contractWork,
   bridge,
   projectId,
   mode,
@@ -9726,6 +9735,7 @@ function MeasurementDetailsForm({
   onSubmit,
   loading,
 }) {
+  const byService = contractWork && measurementForm.purpose === "CONTROL"
   return (
     <form id="measurement-details-form" ref={formRef} onSubmit={onSubmit}>
       <fieldset className={styles.measurementFields} disabled={loading || readOnly}>
@@ -9761,15 +9771,18 @@ function MeasurementDetailsForm({
               </label>
             )}
             <label className={styles.filterControl}>
-              <span>Etapa* <InfoTip floating insideLabel label="Sobre a etapa da medição">Etapa do cronograma à qual pertencem os serviços desta medição. Exemplo: Serviços em terra. Os valores compõem a visão geral da obra nessa etapa.</InfoTip></span>
+              <span>{byService ? "Etapa padrão" : "Etapa*"} <InfoTip floating insideLabel label="Sobre a etapa da medição">
+                {byService ? "Aplica-se aos serviços sem etapa própria. Em Itens e FVS, escolha outra etapa em cada linha quando necessário."
+                  : "Etapa do cronograma à qual pertencem os serviços e valores desta medição."}
+              </InfoTip></span>
               <select
                 value={measurementForm.schedulePhaseId}
                 onChange={(event) => onChange("schedulePhaseId", event.target.value)}
-                required
+                required={!byService}
               >
-                <option value="">Selecione</option>
+                <option value="">{byService ? "Definir por serviço em Itens e FVS" : "Selecione"}</option>
                 {schedulePhases.map((phase) => (
-                  <option key={phase.id} value={phase.id}>
+                  <option key={phase.id} value={phase.id} disabled={phase.status === "cancelled"}>
                     {phase.sequenceOrder} - {phase.name}
                   </option>
                 ))}
@@ -11449,6 +11462,7 @@ function SaleUnitModal({
 }
 
 function MeasurementItemsPanel({
+  schedulePhases,
   contractWork,
   units,
   phase,
@@ -11485,6 +11499,8 @@ function MeasurementItemsPanel({
 
   const isLocked = !measurementEditable(measurement) || bridge?.canUpdate?.("construction_measurements") === false
   const controlOnly = measurementPurpose(measurement) === "CONTROL"
+  const byService = contractWork && controlOnly
+  const [addingService, setAddingService] = useState(false)
   const blockers = measurementInspectionBlockers(measurement, items, unit, contractWork)
   const itemsTotal = items.reduce((total, item) => total + Number(item.amount ?? 0), 0)
   // O que importa agora e o que BLOQUEIA o envio: linha reprovada sem
@@ -11512,9 +11528,13 @@ function MeasurementItemsPanel({
     <div className={styles.measurementItemsContent}>
           <div className={`${styles.integrationGrid} ${styles.measurementSummary}`}>
             <article className={styles.integrationCard}>
-              <h3>Total dos itens</h3>
-              <p className={styles.metricValue}>{formatMoney(itemsTotal)}</p>
-              <p className={styles.metricHint}>{items.length} item(ns) de serviço</p>
+              <h3>{byService ? "Serviços com etapa" : "Total dos itens"}</h3>
+              <p className={styles.metricValue}>
+                {byService ? `${items.filter((item) => item.schedulePhaseId || measurement.schedulePhaseId).length} de ${items.length}` : formatMoney(itemsTotal)}
+              </p>
+              <p className={styles.metricHint}>
+                {byService ? (isLocked ? "OS de controle" : "Escolha a etapa na linha ou use o padrão da OS.") : `${items.length} item(ns) de serviço`}
+              </p>
             </article>
             <article className={styles.integrationCard}>
               <h3>Linhas bloqueando</h3>
@@ -11561,6 +11581,12 @@ function MeasurementItemsPanel({
               onCreateItems={onCreateContractItems}
               onPricingMode={setContractPricingMode}
             />
+          ) : byService && items.length > 0 && !addingService ? (
+            <div className={styles.filtersFooter}>
+              <button type="button" className={styles.secondaryButton} onClick={() => setAddingService(true)}>
+                <Plus size={16} aria-hidden="true" /> Novo serviço
+              </button>
+            </div>
           ) : (
             <form className={`${styles.card} ${serviceFormStyles.form}`} onSubmit={handleItemSubmit}>
               <div className={serviceFormStyles.header}>
@@ -11573,6 +11599,11 @@ function MeasurementItemsPanel({
                   </InfoTip>
                 </strong>
                 <div className={serviceFormStyles.actions}>
+                  {byService && items.length > 0 && (
+                    <button type="button" className={styles.secondaryButton} onClick={() => setAddingService(false)}>
+                      Recolher formulário
+                    </button>
+                  )}
                   <button type="button" className={styles.secondaryButton}
                     disabled={importingServiceTemplates || saving} onClick={() => serviceImportRef.current?.click()}>
                     <Upload size={16} aria-hidden="true" />
@@ -11705,14 +11736,14 @@ function MeasurementItemsPanel({
               Nenhum serviço lançado. Inclua os serviços e conclua a FVS antes de enviar a medição.
             </div>
           ) : (
-            <div className={styles.tableWrapper}>
+            <div className={byService ? styles.serviceList : styles.tableWrapper}>
               <table className={styles.table}>
                 <thead>
                   <tr>
                     <th>Seq.</th>
                     <th>Serviço</th>
                     <th>Período</th>
-                    <th>Valor</th>
+                    <th>{byService ? "Etapa do serviço*" : "Valor"}</th>
                     <th>Inspeção</th>
                     <th>Ações</th>
                   </tr>
@@ -11720,6 +11751,8 @@ function MeasurementItemsPanel({
                 <tbody>
                   {items.map((item) => (
                     <MeasurementItemRow
+                      phases={byService ? schedulePhases : null}
+                      defaultPhase={phase}
                       key={item.id}
                       bridge={bridge}
                       item={item}
@@ -11805,7 +11838,44 @@ function MeasurementItemPeriod({ item, saving, readOnly, onSave }) {
   </form>
 }
 
+function ServicePhase({ item, phases, defaultPhase, locked, saving, onSave }) {
+  const [feedback, setFeedback] = useState("")
+  useEffect(() => {
+    if (!feedback) return
+    const timer = setTimeout(() => setFeedback(""), 2400)
+    return () => clearTimeout(timer)
+  }, [feedback])
+  const selected = item.schedulePhaseId ? phases.find((row) => row.id === item.schedulePhaseId) : defaultPhase
+  if (locked) return selected?.name ?? "Sem etapa"
+  return (
+    <div className={`${styles.filterControl} ${styles.servicePhase}`}>
+      <select
+        aria-label={`Etapa do serviço ${item.sequenceNumber} · ${item.description}`}
+        title={selected?.name ?? "Escolha a etapa antes de enviar"}
+        value={item.schedulePhaseId ?? ""}
+        disabled={saving}
+        onChange={async (event) => {
+          setFeedback("")
+          if (await onSave(item, { schedulePhaseId: event.target.value || null })) {
+            setFeedback("Alteração salva")
+          }
+        }}
+      >
+        <option value="">{defaultPhase ? `Padrão · ${defaultPhase.name}` : "Selecione a etapa"}</option>
+        {phases.map((phase) => (
+          <option key={phase.id} value={phase.id} disabled={phase.status === "cancelled"}>
+            {phase.sequenceOrder} · {phase.name}
+          </option>
+        ))}
+      </select>
+      <span role="status" className={styles.phaseSaved}>{feedback}</span>
+    </div>
+  )
+}
+
 function MeasurementItemRow({
+  phases,
+  defaultPhase,
   bridge,
   item,
   serviceName = null,
@@ -11842,7 +11912,7 @@ function MeasurementItemRow({
 
   return (
     <>
-      <tr>
+      <tr className={phases ? styles.serviceRow : undefined}>
         <td>{item.sequenceNumber}</td>
         <td>
           <strong>{sheetLabel(serviceName ?? item.description)}</strong>
@@ -11860,11 +11930,18 @@ function MeasurementItemRow({
           <div className={styles.rowSecondaryText}>{item.endDate ? `Concluído em ${formatDate(item.endDate)}` : isLocked ? "Término não informado" : "Término pendente"}</div>
         </td>
         <td>
-          {formatMoney(item.amount)}
-          {item.subcontractItemId && item.quantity != null && (
-            <div className={styles.rowSecondaryText}>
-              {formatSheetQuantity(item.quantity)}{item.contractSnapshot?.unit_of_measure && `\u00a0${item.contractSnapshot.unit_of_measure}`}
-            </div>
+          {phases && <span className={styles.phaseCaption}>Etapa do serviço*</span>}
+          {phases ? (
+            <ServicePhase item={item} phases={phases} defaultPhase={defaultPhase} locked={isLocked} saving={saving} onSave={onSavePeriod} />
+          ) : (
+            <>
+              {formatMoney(item.amount)}
+              {item.subcontractItemId && item.quantity != null && (
+                <div className={styles.rowSecondaryText}>
+                  {formatSheetQuantity(item.quantity)}{item.contractSnapshot?.unit_of_measure && `\u00a0${item.contractSnapshot.unit_of_measure}`}
+                </div>
+              )}
+            </>
           )}
         </td>
         <td>
@@ -11872,8 +11949,9 @@ function MeasurementItemRow({
             {itemStatusLabel[item.inspectionStatus] ?? item.inspectionStatus}
           </span>
           <div className={styles.rowSecondaryText}>
-            {item.inspections.length} linha(s) · {countBlockingLines(item.inspections)} aguardando reinspeção ·{" "}
-            {item.occurrences.filter((o) => o.status === "open").length} ocorrência(s) aberta(s)
+            {item.inspections.length} {item.inspections.length === 1 ? "inspeção" : "inspeções"}
+            {countBlockingLines(item.inspections) > 0 && ` · ${countBlockingLines(item.inspections)} aguardando reinspeção`}
+            {item.occurrences.some((o) => o.status === "open") && " · Com ocorrência aberta"}
           </div>
         </td>
         <td>

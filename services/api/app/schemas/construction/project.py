@@ -812,7 +812,7 @@ class ConstructionMeasurementCreate(BaseModel):
     subcontract_id: UUID | None = None
     retention_details: list[ConstructionMeasurementRetention] = Field(default_factory=list, max_length=20)
     unit_id: UUID
-    schedule_phase_id: UUID
+    schedule_phase_id: UUID | None = None
     competence_date: date | None = None
     description: str | None = Field(default=None, max_length=1000)
     gross_amount: Decimal | None = Field(default=None, ge=0)
@@ -852,6 +852,8 @@ class MeasurementReviewRequest(BaseModel):
 
 
 class ConstructionMeasurementResponse(BaseModel):
+    effective_phase_ids: list[UUID] = Field(default_factory=list)
+    unassigned_services: int = 0
     execution_review: dict | None = None
     purpose: Literal["CONTRACT", "SERVICE", "CONTROL"] | None = None
     reversal_pending: bool = False
@@ -1132,6 +1134,7 @@ class ConstructionServiceTemplateImportResponse(BaseModel):
 
 
 class ConstructionMeasurementItemCreate(BaseModel):
+    schedule_phase_id: UUID | None = None
     subcontract_item_id: UUID | None = None
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=8)
     description: str | None = Field(default=None, min_length=1, max_length=2000)
@@ -1154,6 +1157,7 @@ class ConstructionMeasurementItemCreate(BaseModel):
 
 
 class ConstructionMeasurementItemUpdate(BaseModel):
+    schedule_phase_id: UUID | None = None
     subcontract_item_id: UUID | None = None
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=8)
     description: str | None = Field(default=None, min_length=1, max_length=2000)
@@ -1311,6 +1315,7 @@ class ConstructionMeasurementItemOccurrenceResponse(BaseModel):
 
 
 class ConstructionMeasurementItemResponse(BaseModel):
+    schedule_phase_id: UUID | None = None
     subcontract_item_id: UUID | None = None
     quantity: Decimal | None = None
     contract_snapshot: dict | None = None

@@ -65,6 +65,19 @@ def validate_review(measurement, warnings, reason, approving):
     measurement.execution_review = {"warnings": warnings, "reason": text}
 
 
+def group_services_by_phase(measurement, items):
+    groups = {}
+    for item in items:
+        phase_id = item.schedule_phase_id or measurement.schedule_phase_id
+        if not phase_id:
+            raise ConstructionInvalidValueError(
+                message=f"Informe a etapa de {item.description[:80]} em Itens e FVS ou defina a etapa padrão da OS.",
+                error_code="CONSTRUCTION_MEASUREMENT_PHASE_REQUIRED",
+            )
+        groups.setdefault(phase_id, []).append(item)
+    return groups
+
+
 async def review_execution(projects, measurement, items, reason, approving):
     project = await projects.get_project(company_id=measurement.company_id, project_id=measurement.project_id)
     if project.development_type != "CONTRACT_WORK":
@@ -72,8 +85,11 @@ async def review_execution(projects, measurement, items, reason, approving):
     from app.domain.services.subcontract_service import SubcontractService
 
     repository = SubcontractService(projects).repository
-    phase = await projects._get_schedule_phase(company_id=measurement.company_id, phase_id=measurement.schedule_phase_id)
-    if phase.project_id != measurement.project_id:
+    groups = group_services_by_phase(measurement, items)
+    phases = {row.id: row for row in await projects.repository.list_schedule_phases(
+        company_id=measurement.company_id, project_id=measurement.project_id
+    )}
+    if groups.keys() - phases.keys():
         raise ConstructionInvalidValueError(message="A etapa não pertence à obra.")
     previous = await repository.previous_services(measurement)
     usage, units = {}, []
@@ -84,7 +100,11 @@ async def review_execution(projects, measurement, items, reason, approving):
         units = [row.id for row in sorted(rows, key=lambda row: [
             int(s) if s.isdigit() else s.casefold() for s in re.split(r"(\d+)", row.code)
         ])]
-    warnings = item_warnings(items, phase, previous, usage, units, measurement.unit_id)
+    warnings = []
+    for phase_id, services in groups.items():
+        phase = phases[phase_id]
+        messages = item_warnings(services, phase, previous, usage, units, measurement.unit_id)
+        warnings.extend(f"{phase.name} · {message}" if len(groups) > 1 else message for message in messages)
     template_ids = {item.service_template_id for item in items if item.service_template_id}
     if not measurement.subcontract_id:
         descriptions = {item.description.strip().lower() for item in items if item.description.strip()}

@@ -20,6 +20,7 @@ from app.domain.constants import (
     ConstructionUnitStatus,
 )
 from app.infrastructure.repository._project_scope_filters import scope_conditions
+from app.infrastructure.repository.measurement_phase import matches_phase
 from app.infrastructure.database.history import PreservedHistory
 from app.infrastructure.repository._history import preserve_deletion, protected_history
 from app.infrastructure.repository.unit_buyer_history_repository import UnitBuyerHistoryRepository
@@ -696,10 +697,40 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
             .order_by(ConstructionMeasurement.created_at.desc())
         )
         rows = list(result.scalars().all())
+        await self.attach_service_phases(company_id, rows)
         active = {m.id: m for m in rows if m.status in ("draft", "submitted", "in_approval")}
         if active:
             await self._attach_review_counts(company_id, active)
         return rows
+
+    async def attach_service_phases(self, company_id, rows):
+        by_id = {row.id: row for row in rows}
+        if not by_id:
+            return
+        item = ConstructionMeasurementItem
+        query = select(item.measurement_id, item.schedule_phase_id, func.count(item.id)).where(
+            item.company_id == company_id, item.deleted_at.is_(None), item.measurement_id.in_(by_id),
+            *scope_conditions(item, self.scope),
+        ).group_by(item.measurement_id, item.schedule_phase_id)
+        for row in rows:
+            row.effective_phase_ids = []
+            row.unassigned_services = 0
+        for key, phase_id, count in await self.session.execute(query):
+            row = by_id[key]
+            phase_id = phase_id or row.schedule_phase_id
+            if not phase_id:
+                row.unassigned_services += count
+            elif phase_id not in row.effective_phase_ids:
+                row.effective_phase_ids.append(phase_id)
+        for row in rows:
+            if row.schedule_phase_id and not row.effective_phase_ids:
+                row.effective_phase_ids.append(row.schedule_phase_id)
+            row.effective_phase_ids.sort()
+
+    async def phase_has_services(self, company_id, phase_id):
+        item = ConstructionMeasurementItem
+        query = select(item.id).where(item.company_id == company_id, item.schedule_phase_id == phase_id).limit(1)
+        return (await self.session.execute(query.execution_options(include_deleted=True))).first() is not None
 
     async def _attach_review_counts(self, company_id, active):
         item = ConstructionMeasurementItem
@@ -839,7 +870,7 @@ class ConstructionRepository(UnitSaleValueAuditRepository, UnitTransferRepositor
             pattern = f"%{unit_search.strip()}%"
             conditions.append(or_(ConstructionUnit.code.ilike(pattern), ConstructionUnit.description.ilike(pattern)))
         if schedule_phase_id is not None:
-            conditions.append(ConstructionMeasurement.schedule_phase_id == schedule_phase_id)
+            conditions.append(matches_phase(company_id, schedule_phase_id, self.scope))
         if competence_from is not None:
             conditions.append(ConstructionMeasurement.competence_date >= competence_from)
         if competence_to is not None:

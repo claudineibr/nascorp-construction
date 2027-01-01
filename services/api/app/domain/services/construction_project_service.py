@@ -2619,13 +2619,6 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 error_code="CONSTRUCTION_UNIT_PROJECT_MISMATCH",
             )
 
-        schedule_phase = await self._get_schedule_phase(company_id=company_id, phase_id=request.schedule_phase_id)
-        if schedule_phase.project_id != project_id:
-            raise ConstructionInvalidValueError(
-                message="A fase do cronograma não pertence à obra informada.",
-                error_code="CONSTRUCTION_SCHEDULE_PROJECT_MISMATCH",
-            )
-
         subcontract = None
         if request.subcontract_id:
             contracts = SubcontractService(self)
@@ -2672,6 +2665,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             )
 
         purpose = resolve_measurement_purpose(request.purpose, request.subcontract_id, gross_amount)
+        await self._validate_measurement_phase(company_id, project_id, purpose, request.schedule_phase_id)
         if purpose == "CONTROL" and (retentions_amount or net_amount):
             raise ConstructionInvalidValueError(message="OS de controle não tem valor próprio nem retenções.")
         measurement = ConstructionMeasurement(
@@ -3208,12 +3202,6 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
                 lines = await SubcontractService(self).repository.measurement_items(company_id, measurement.id)
                 if any((line.contract_snapshot or {}).get("schedule_phase_id") not in (None, str(updates["schedule_phase_id"])) for line in lines):
                     raise ConstructionInvalidValueError(message="A etapa deve corresponder aos itens contratados. Confira a ficha antes de trocar.")
-            schedule_phase = await self._get_schedule_phase(company_id=company_id, phase_id=updates["schedule_phase_id"])
-            if schedule_phase.project_id != measurement.project_id:
-                raise ConstructionInvalidValueError(
-                    message="A fase do cronograma não pertence à obra da medição.",
-                    error_code="CONSTRUCTION_SCHEDULE_PROJECT_MISMATCH",
-                )
 
         gross_amount = updates.get("gross_amount", measurement.gross_amount)
         retentions_amount = updates.get("retentions_amount", measurement.retentions_amount)
@@ -3245,6 +3233,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
 
         contract_id = updates.get("subcontract_id", measurement.subcontract_id)
         purpose = resolve_measurement_purpose(updates.get("purpose") or ("CONTRACT" if contract_id else "SERVICE" if measurement.subcontract_id else measurement_purpose(measurement)), contract_id, gross_amount)
+        if "schedule_phase_id" in updates or purpose != measurement_purpose(measurement):
+            await self._validate_measurement_phase(
+                company_id, measurement.project_id, purpose, updates.get("schedule_phase_id", measurement.schedule_phase_id)
+            )
         if purpose == "CONTROL" and any((gross_amount, retentions_amount, net_amount)):
             raise ConstructionInvalidValueError(message="OS de controle não tem valor próprio nem retenções.")
         if getattr(measurement, "global_contract_id", None) and purpose != "CONTROL":
@@ -3272,6 +3264,25 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         await self.repository.refresh(measurement)
         return measurement
 
+    async def _validate_measurement_phase(self, company_id, project_id, purpose, phase_id, *, service=False):
+        if service or not phase_id:
+            if purpose != "CONTROL" or (await self.get_project(
+                company_id=company_id, project_id=project_id
+            )).development_type != "CONTRACT_WORK":
+                raise ConstructionInvalidValueError(
+                    message="Selecione a etapa da medição. Somente OS de controle em obras de empreitada permitem etapas por serviço.",
+                    error_code="CONSTRUCTION_MEASUREMENT_PHASE_REQUIRED",
+                )
+        if phase_id:
+            phase = await self._get_schedule_phase(company_id=company_id, phase_id=phase_id)
+            if phase.project_id != project_id:
+                raise ConstructionInvalidValueError(
+                    message="A etapa do cronograma não pertence à obra informada.",
+                    error_code="CONSTRUCTION_SCHEDULE_PROJECT_MISMATCH",
+                )
+            if phase.status == "cancelled":
+                raise ConstructionInvalidValueError(message="A etapa foi cancelada. Selecione uma etapa válida.")
+
     async def _assert_measurement_references(self, measurement):
         if not measurement.unit_id:
             raise ConstructionInvalidValueError(
@@ -3280,9 +3291,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             )
 
         if not measurement.schedule_phase_id:
-            raise ConstructionInvalidValueError(
-                message="Vincule a medição a uma fase do cronograma antes de enviar ou aprovar.",
-                error_code="CONSTRUCTION_MEASUREMENT_PHASE_REQUIRED",
+            await self._validate_measurement_phase(
+                measurement.company_id, measurement.project_id, measurement_purpose(measurement), None
             )
 
         unit = await self._get_unit(company_id=measurement.company_id, unit_id=measurement.unit_id)
@@ -3492,6 +3502,10 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
     ) -> ConstructionMeasurementItem:
         measurement = batch_measurement or await self._get_editable_measurement(company_id=company_id, measurement_id=measurement_id)
 
+        if request.schedule_phase_id:
+            await self._validate_measurement_phase(
+                company_id, measurement.project_id, measurement_purpose(measurement), request.schedule_phase_id, service=True
+            )
         contract_item = None
         if measurement.subcontract_id:
             contract_version, contract_item = await SubcontractService(self).contract_item(measurement, request.subcontract_item_id, request.quantity)
@@ -3601,6 +3615,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             )
 
         item = ConstructionMeasurementItem(
+            schedule_phase_id=request.schedule_phase_id,
             company_id=company_id,
             measurement_id=measurement_id,
             sequence_number=sequence_number,
@@ -3806,6 +3821,16 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         updates = request.model_dump(exclude_unset=True)
         confirm_unit_duplicate = updates.pop("confirm_unit_duplicate", False)
         confirm_amount = updates.pop("confirm_unusual_amount", False)
+        if "schedule_phase_id" in updates:
+            await self._validate_measurement_phase(
+                company_id, measurement.project_id, measurement_purpose(measurement), updates["schedule_phase_id"], service=True
+            )
+            if len(updates) == 1:
+                item.schedule_phase_id = updates["schedule_phase_id"]
+                _logger.info(f"[measurement] service_phase: company_id={company_id} measurement_id={measurement.id} "
+                             f"item_id={item.id} phase_id={item.schedule_phase_id} user_id={actor_user_id}")
+                await self.repository.commit()
+                return await self.get_measurement_item(company_id=company_id, item_id=item.id)
         if updates.get("inspector_person_id") != item.inspector_person_id:
             await self._require_company_people(
                 company_id=company_id,
@@ -4316,7 +4341,11 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             company_id=company_id,
             measurement_id=measurement_id,
         )
+        measurement = await self.get_measurement(company_id=company_id, measurement_id=measurement_id)
+        phases = [item.schedule_phase_id or measurement.schedule_phase_id for item in items]
         return {
+            "effective_phase_ids": sorted(set(filter(None, phases or [measurement.schedule_phase_id]))),
+            "unassigned_services": phases.count(None),
             "items_total_amount": sum((item.amount for item in items), Decimal("0")),
             "items_count": len(items),
             "pending_inspections_count": pending_inspections,
@@ -6839,6 +6868,8 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
     async def delete_schedule_phase(self, *, company_id: UUID, phase_id: UUID) -> None:
         phase = await self._get_schedule_phase(company_id=company_id, phase_id=phase_id)
         from app.infrastructure.repository.subcontract_repository import SubcontractRepository
+        if await self.repository.phase_has_services(company_id, phase_id):
+            raise ConstructionInvalidValueError(message="Esta etapa está vinculada a serviços de uma medição.")
         if await SubcontractRepository(self.repository.session).phase_in_use(company_id, phase_id):
             raise ConstructionInvalidValueError(message="Esta etapa está vinculada a uma planilha de empreitada.")
         await self.repository.delete(phase)
@@ -6951,7 +6982,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
             "construction_measurement_id": str(measurement.id),
             "construction_project_id": str(measurement.project_id),
             "construction_unit_id": str(measurement.unit_id),
-            "schedule_phase_id": str(measurement.schedule_phase_id),
+            "schedule_phase_id": str(measurement.schedule_phase_id) if measurement.schedule_phase_id else None,
             "measurement_code": measurement.code,
             "description": measurement.description,
             "measured_amount": ConstructionProjectService._format_event_decimal(value=measurement.measured_amount),

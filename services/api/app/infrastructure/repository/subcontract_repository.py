@@ -3,6 +3,7 @@ from sqlalchemy import func, or_, select, text
 from app.infrastructure.database.models import ConstructionMeasurement, ConstructionMeasurementItem, ConstructionServiceTemplate, ConstructionUnit
 from app.infrastructure.database.models.subcontract import ConstructionSubcontract, ConstructionSubcontractItem, ConstructionSubcontractVersion, ConstructionSubcontractConsumption, ConstructionSubcontractDirectBill, ConstructionSubcontractDeduction, ConstructionSubcontractPayable
 from app.infrastructure.repository._project_scope_filters import scope_conditions
+from app.infrastructure.repository.measurement_phase import matches_phase
 
 
 class SubcontractRepository:
@@ -75,7 +76,8 @@ class SubcontractRepository:
     async def phase_pending(self, phase):
         m, c, i = ConstructionMeasurement, ConstructionSubcontract, ConstructionSubcontractItem
         unfinished = await self.session.scalar(select(func.count()).select_from(m).where(
-            m.company_id == phase.company_id, m.project_id == phase.project_id, m.schedule_phase_id == phase.id,
+            m.company_id == phase.company_id, m.project_id == phase.project_id,
+            matches_phase(phase.company_id, phase.id, self.scope),
             m.deleted_at.is_(None), m.status.in_(("draft", "submitted", "in_approval")),
             *scope_conditions(m, self.scope),
         ))

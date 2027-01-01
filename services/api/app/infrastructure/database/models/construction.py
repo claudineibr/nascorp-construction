@@ -821,6 +821,7 @@ class ConstructionMeasurementItem(PreservedHistory, Base):
     __tablename__ = "construction_measurement_items"
     __table_args__ = (
         UniqueConstraint("measurement_id", "sequence_number", name="uq_construction_measurement_items_sequence"),
+        Index("ix_measurement_item_schedule_phase", "schedule_phase_id"),
         {"schema": CONSTRUCTION_SCHEMA},
     )
 
@@ -831,6 +832,11 @@ class ConstructionMeasurementItem(PreservedHistory, Base):
         ForeignKey(f"{CONSTRUCTION_SCHEMA}.construction_measurements.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+    schedule_phase_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{CONSTRUCTION_SCHEMA}.construction_schedule_phases.id", ondelete="RESTRICT"),
+        nullable=True,
     )
     sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)
     service_template_id: Mapped[UUID | None] = mapped_column(

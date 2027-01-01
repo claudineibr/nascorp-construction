@@ -2561,6 +2561,105 @@
 }
 
 .measurementDialogActions { width: 100%; }
+.serviceList {
+  box-sizing: border-box;
+  container-type: inline-size;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.serviceList > table {
+  min-width: 0;
+}
+
+.serviceList .serviceRow > td {
+  padding: 0.65rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.phaseCaption {
+  display: none;
+}
+
+@container (max-width: 68rem) {
+  .serviceList > table,
+  .serviceList > table > tbody,
+  .serviceList > table > tbody > tr:not(.serviceRow),
+  .serviceList > table > tbody > tr:not(.serviceRow) > td {
+    display: block;
+    min-width: 0;
+  }
+
+  .serviceList > table > thead {
+    display: none;
+  }
+
+  .serviceRow {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.15fr) auto;
+    grid-template-areas: "seq name phase actions" "seq period phase inspection";
+    align-items: center;
+    gap: 0.4rem 0.85rem;
+    padding: 0.9rem;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .serviceList .serviceRow > td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .serviceRow > td:nth-child(1) { grid-area: seq; color: var(--color-text-muted); }
+  .serviceRow > td:nth-child(2) { grid-area: name; }
+  .serviceRow > td:nth-child(3) { grid-area: period; }
+  .serviceRow > td:nth-child(4) { grid-area: phase; }
+  .serviceRow > td:nth-child(5) { grid-area: inspection; }
+  .serviceRow > td:nth-child(6) { grid-area: actions; }
+  .serviceRow .servicePhase { width: 100%; }
+  .phaseCaption { display: block; font-size: 0.85rem; margin-bottom: 0.3rem; }
+}
+
+@container (max-width: 40rem) {
+  .serviceRow {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "seq name" "period period" "phase phase" "inspection inspection" "actions actions";
+    gap: 0.65rem;
+  }
+
+  .serviceRow .rowSecondaryText {
+    display: inline;
+    margin-left: 0.5rem;
+  }
+
+  .serviceRow .rowActions {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+}
+
+.phaseSaved {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+.phaseSaved:empty {
+  position: absolute;
+}
+
+.servicePhase {
+  box-sizing: border-box;
+  width: clamp(10rem, 18vw, 18rem);
+}
+
+.servicePhase select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
 .measurementItemDetails { min-width: 0; }
 @media (width <= 760px) {
   .measurementDialogActions {

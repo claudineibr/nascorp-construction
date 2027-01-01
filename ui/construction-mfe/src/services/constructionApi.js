@@ -231,6 +231,7 @@ const toDocumentationTypeView = (documentationType) => ({
 })
 
 const toMeasurementItemView = (item) => ({
+  schedulePhaseId: item.schedule_phase_id ?? null,
   subcontractItemId: item.subcontract_item_id ?? null,
   quantity: item.quantity ?? null,
   contractSnapshot: item.contract_snapshot ?? null,
@@ -345,6 +346,8 @@ const toMeasurementView = (measurement) => ({
   projectId: measurement.project_id,
   unitId: measurement.unit_id ?? null,
   schedulePhaseId: measurement.schedule_phase_id ?? null,
+  effectivePhaseIds: measurement.effective_phase_ids ?? [],
+  unassignedServices: measurement.unassigned_services ?? 0,
   code: measurement.code,
   sequenceNumber: measurement.sequence_number ?? null,
   competenceDate: measurement.competence_date ?? null,
@@ -2179,12 +2182,15 @@ export async function updateConstructionMeasurementItem({ bridge, itemId, itemDa
   return toMeasurementItemView(payload)
 }
 
-export async function updateConstructionMeasurementItemPeriod({ bridge, itemId, startDate, endDate, amount, confirmUnusualAmount }) {
+export async function updateConstructionMeasurementItemPeriod({
+  bridge, itemId, schedulePhaseId, startDate, endDate, amount, confirmUnusualAmount,
+}) {
   const payload = await requestJson({
     bridge,
     path: `/v1/construction/measurement-items/${itemId}`,
     method: "PATCH",
     body: {
+      ...(schedulePhaseId !== undefined ? { schedule_phase_id: toNullableString(schedulePhaseId) } : {}),
       ...(startDate !== undefined ? { start_date: toNullableString(startDate) } : {}),
       ...(endDate !== undefined ? { end_date: toNullableString(endDate) } : {}),
       ...(amount !== undefined ? { amount: toNullableNumber(amount) } : {}),

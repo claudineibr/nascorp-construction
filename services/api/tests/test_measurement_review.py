@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.domain.exceptions import ConstructionDomainError
-from app.domain.services.measurement_review import item_warnings, unit_share, validate_review
+from app.domain.services.measurement_review import group_services_by_phase, item_warnings, unit_share, validate_review
 from app.domain.services.subcontract_service import SubcontractService
 
 
@@ -76,3 +76,31 @@ def test_release_requires_current_links_and_aggregates_lines():
     with pytest.raises(ConstructionDomainError, match="verba"):
         review([item] * 3)
     assert review([item] * 3, "Reajuste de preço aprovado")["lines"] == [str(key)]
+
+
+def test_service_phase_inherits_default_without_overwriting_explicit_choice():
+    default, override = uuid4(), uuid4()
+    measurement = Row(schedule_phase_id=default)
+    first = Row(schedule_phase_id=None, description="Aterro")
+    second = Row(schedule_phase_id=override, description="Fundação")
+    items = [first, second]
+    assert group_services_by_phase(measurement, items) == {default: [first], override: [second]}
+    measurement.schedule_phase_id = override
+    assert group_services_by_phase(measurement, items) == {override: items}
+    measurement.schedule_phase_id = None
+    with pytest.raises(ConstructionDomainError, match="Aterro"):
+        group_services_by_phase(measurement, items)
+    first.schedule_phase_id = default
+    assert group_services_by_phase(measurement, items) == {default: [first], override: [second]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", ["SERVICE", "CONTRACT"])
+async def test_paid_services_cannot_override_the_measurement_phase(purpose):
+    from app.domain.services.construction_project_service import ConstructionProjectService
+
+    service = ConstructionProjectService(Row())
+    with pytest.raises(ConstructionDomainError, match="etapa da medição"):
+        await service._validate_measurement_phase(uuid4(), uuid4(), purpose, uuid4(), service=True)
+    with pytest.raises(ConstructionDomainError, match="etapa da medição"):
+        await service._validate_measurement_phase(uuid4(), uuid4(), purpose, None)
