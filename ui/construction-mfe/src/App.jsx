@@ -286,9 +286,9 @@ const unitStatusOptions = [
 
 const unitStatusLabel = Object.fromEntries(unitStatusOptions.map((option) => [option.value, option.label]))
 const buyerHoldingUnitStatuses = ["reserved", "sold", "delivered"]
-const canEditUnitSale = (unit, canEditDeliveredSale) =>
+const canEditUnitSale = (unit) =>
   (unit.status === "sold" && Boolean(unit.analyticCostCenterId)) ||
-  (canEditDeliveredSale && unit.status === "delivered" && Boolean(unit.currentSaleId))
+  (unit.status === "delivered" && Boolean(unit.currentSaleId))
 
 const measurementStatusOptions = [
   { value: "draft", label: "Rascunho" },
@@ -5395,7 +5395,8 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
                       onReserve={openReserveUnitModal}
                       onRelease={handleReleaseUnit}
                       onSale={openSaleUnitModal}
-                      canEditDeliveredSale={Boolean(bridge?.canUpdate?.("construction_units"))}
+                      canEditUnit={bridge?.canUpdate?.("construction_units") !== false}
+                      canDeleteUnit={bridge?.canDelete?.("construction_units") !== false}
                       onTerminate={canTerminateUnits ? setTerminationUnit : null}
                     />
                   </>
@@ -6781,10 +6782,11 @@ function UnitDetailPanel({
   const linkedPayables = countLinkedPayables(approvedMeasurements)
   const estimatedMargin = Number(unit.salePrice ?? 0) - measuredCost
   const buyerName = (people ?? []).find((person) => person.id === unit.buyerPersonId)?.name?.trim() || "-"
-  const canReserve = !contractWork && unit.status === "available"
-  const canRelease = unit.status === "reserved"
-  const canSale = !contractWork && (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
-  const canEditSale = canEditUnitSale(unit, bridge?.canUpdate?.("construction_units"))
+  const canEditUnit = bridge?.canUpdate?.("construction_units") !== false
+  const canReserve = canEditUnit && !contractWork && unit.status === "available"
+  const canRelease = canEditUnit && unit.status === "reserved"
+  const canSale = canEditUnit && !contractWork && (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
+  const canEditSale = canEditUnit && canEditUnitSale(unit)
 
   return (
     <div className={styles.integrationPanel}>
@@ -6802,10 +6804,10 @@ function UnitDetailPanel({
             <ChevronLeft size={16} aria-hidden="true" />
             Voltar para unidades
           </button>
-          <button type="button" className={styles.primaryButton} onClick={() => onEdit(unit)}>
+          {canEditUnit && <button type="button" className={styles.primaryButton} onClick={() => onEdit(unit)}>
             <Pencil size={16} />
             Editar unidade
-          </button>
+          </button>}
           {canEditSale ? (
             <button type="button" className={styles.primaryButton} onClick={() => onSale(unit)}>
               <ShoppingCart size={16} />
@@ -8795,7 +8797,8 @@ function UnitsList({
   onReserve,
   onRelease,
   onSale,
-  canEditDeliveredSale,
+  canEditUnit,
+  canDeleteUnit,
   onTerminate,
 }) {
   const blockNameById = useMemo(() => {
@@ -8849,10 +8852,10 @@ function UnitsList({
         </thead>
         <tbody role="rowgroup">
           {units.map((unit) => {
-            const canReserve = !contractWork && unit.status === "available"
-            const canRelease = unit.status === "reserved"
-            const canSale = !contractWork && (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
-            const canEditSale = canEditUnitSale(unit, canEditDeliveredSale)
+            const canReserve = canEditUnit && !contractWork && unit.status === "available"
+            const canRelease = canEditUnit && unit.status === "reserved"
+            const canSale = canEditUnit && !contractWork && (unit.status === "available" || unit.status === "reserved") && unit.analyticCostCenterId
+            const canEditSale = canEditUnit && canEditUnitSale(unit)
 
             return (
               <tr role="row" key={unit.id}>
@@ -8880,6 +8883,7 @@ function UnitsList({
                         key: "edit",
                         label: "Editar",
                         icon: Pencil,
+                        visible: canEditUnit,
                         onSelect: () => onEdit(unit),
                       },
                       {
@@ -8921,6 +8925,7 @@ function UnitsList({
                         icon: Trash2,
                         danger: true,
                         dividerBefore: true,
+                        visible: canDeleteUnit,
                         onSelect: () => onDelete(unit),
                       },
                     ]}

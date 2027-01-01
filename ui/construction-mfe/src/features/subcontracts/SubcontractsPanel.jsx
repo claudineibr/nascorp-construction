@@ -186,6 +186,7 @@ export function SubcontractsPanel({ phases = [], bridge, projectId, project, ren
 }
 
 function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActions, RowActionsMenu, measurements = [] }) {
+  const canReadPayable = Boolean(bridge?.canRead?.("accounts_payable"));
   const canCreate = Boolean(bridge?.canCreate?.("construction_measurements"));
   const canUpdate = Boolean(bridge?.canUpdate?.("construction_measurements"));
   const [rows, setRows] = useState([]);
@@ -254,7 +255,7 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
     try {
       const [contract, credits] = await Promise.all([
         request(`/subcontracts/${id}`),
-        request(`/subcontracts/${id}/direct-bills`),
+        canReadPayable ? request(`/subcontracts/${id}/direct-bills`) : { items: [] },
       ]);
       if (alive.current) {
         applySavedContract(contract);
@@ -656,7 +657,7 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
               contract={draft}
             />
           )}
-          {draft.id && !totalMode && (
+          {draft.id && canReadPayable && !totalMode && (
             <DirectBillsSection
               bridge={bridge}
               projectId={projectId}
@@ -686,7 +687,7 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
               }}
             />
           )}
-          {draft.id && (
+          {draft.id && canReadPayable && (
       <section className={styles.block}>
         <SharedPayablesSection
           bridge={bridge}
@@ -810,13 +811,13 @@ function SubcontractsWorkspace({ phases, bridge, projectId, project, renderActio
           </tbody>
         </table>
       </div>
-      <details className={styles.block}>
+      {canReadPayable && <details className={styles.block}>
         <summary className={styles.contractDetailsToggle}>OS sem contrato</summary>
         <SharedPayablesSection bridge={bridge} projectId={projectId} project={project} withoutContract
           renderActions={(actions) => <div className={styles.blockHeader}>
             <h4>Pagamentos de OS sem contrato</h4><div className={styles.actions}>{actions}</div>
           </div>} />
-      </details>
+      </details>}
       {closure && draft && (
         <Dialog
           title={closure === "cancel" ? "Cancelar contrato" : "Encerrar saldo"}
