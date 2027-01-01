@@ -3963,8 +3963,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         self._validate_item_period(start_date=inspection.start_date, end_date=inspection.end_date)
         await self.repository.add(inspection)
         await self.repository.commit()
-        await self.repository.refresh(inspection)
-        return inspection
+        return await self._get_inspection(company_id=company_id, inspection_id=inspection.id)
 
     async def update_measurement_item_inspection(
         self,
@@ -3994,8 +3993,7 @@ class ConstructionProjectService(UnitSaleValueAuditService, UnitTransferService,
         self._apply_updates(entity=inspection, updates=updates)
         self._validate_item_period(start_date=inspection.start_date, end_date=inspection.end_date)
         await self.repository.commit()
-        await self.repository.refresh(inspection)
-        return inspection
+        return await self._get_inspection(company_id=company_id, inspection_id=inspection.id)
 
     async def review_measurement_checklist(self, *, company_id, measurement_id, request, actor_user_id, actor_person_id):
         measurement = await self._get_editable_measurement(company_id=company_id, measurement_id=measurement_id)

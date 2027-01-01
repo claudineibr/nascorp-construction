@@ -7459,7 +7459,9 @@ export function UnitInstallmentsPanel({
           <p className={styles.metricHint}>
             {unit.externalReceivableId
               ? "O recebível existe no ERP mas não retornou parcelas."
-              : "Nenhuma parcela gerada - a venda ainda não foi confirmada ou o ERP não respondeu."}
+              : unit.currentSaleId
+                ? "Venda confirmada sem parcelas nesta unidade. Confira a entrada e as previsões de repasse antes de incluir uma cobrança."
+                : "Sem venda ativa. As parcelas aparecem após confirmar uma venda com valor a cobrar."}
           </p>
         )}
       </div>
