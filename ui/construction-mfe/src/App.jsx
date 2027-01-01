@@ -5629,6 +5629,7 @@ function ConstructionWorkspace({ bridge: providedBridge }) {
           loadingDocumentationTypes={loadingDocumentationTypes}
           loading={submittingSale}
           composition={saleComposition}
+          SaleAccounting={bridge.canRead?.("accounting_settings") ? bridge.components?.SaleAccounting : null}
           bankRepasses={saleTargetUnit?.currentSaleId && selectedProject && canSeeBankRepasses(bridge, selectedProject) && (
             <UnitBankRepasses key={companyId + ":" + saleTargetUnit.currentSaleId}
               bridge={bridge} saleId={saleTargetUnit.currentSaleId}
@@ -10957,6 +10958,7 @@ function SaleUnitModal({
   loading,
   composition = { status: "ready", receivableTotal: null },
   bankRepasses,
+  SaleAccounting,
   hasSegregatedAssets = false,
 }) {
   const isDelivered = unit?.status === "delivered"
@@ -11044,6 +11046,7 @@ function SaleUnitModal({
             Fechar
           </button>
         </header>
+        {SaleAccounting && <SaleAccounting />}
         <form className={styles.modalBody} onSubmit={onSubmit}>
           {isDelivered && (
             <p className={styles.metricHint}>Unidade entregue. Salve as alterações na composição da venda.</p>
